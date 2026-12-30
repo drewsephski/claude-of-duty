@@ -41,7 +41,7 @@ export class Input {
     this.buttonsPressed = [false, false, false];
     this.locked = false;
     this.keyboardActive = false;
-    this.aimToggled = false;
+    this.resetAim();
     this.turn = { x: 0, y: 0 };
     this.enabled = true;
     /** Bogus mouse deltas rejected. Diagnostic, and asserted in the tests. */
@@ -73,6 +73,12 @@ export class Input {
       }
       if (e.repeat) return;
       if (COMMAND_KEYS.includes(e.code) && this.laptopKey(e.code)) this.aimToggled = false;
+      // ⌘C may never deliver keyup. Handle each distinct press here so a
+      // short tap survives between steps and the shared slide key stays up.
+      if (e.code === 'KeyC' && Settings.data.keybinds.crouch === e.code && this.commandHeld()) {
+        this.commandCrouch = !this.commandCrouch;
+        return;
+      }
       // macOS can omit keyup for keys pressed with Command. Treat ⌘X as
       // one trigger pull per press so the next shot doesn't need a scope reset.
       if (e.code === 'KeyX' && e.metaKey && this.commandHeld() && this.laptopKey(e.code)) {
@@ -87,6 +93,7 @@ export class Input {
       this.keys.set(e.code, false);
       this.releasedThisFrame.add(e.code);
       if (COMMAND_KEYS.includes(e.code) && this.laptopKey(e.code) && !this.commandHeld()) {
+        this.commandCrouch = false;
         // Recover any missed keyups without dropping held modifiers.
         for (const code of this.keys.keys()) {
           if (!/^(Shift|Control|Alt|Meta)(Left|Right)$/.test(code)) this.keys.delete(code);
@@ -291,11 +298,16 @@ export class Input {
     });
   }
 
+  resetAim() {
+    this.aimToggled = false;
+    this.commandCrouch = false;
+  }
+
   releaseLock() {
     this.keyboardActive = false;
     this.keys.clear();
     this.buttons.fill(false);
-    this.aimToggled = false;
+    this.resetAim();
     this.turn.x = this.turn.y = 0;
     this.mouseDX = this.mouseDY = 0;
     this.endFrame();
@@ -377,6 +389,7 @@ export class Input {
   }
 
   action(name) {
+    if (name === 'crouch' && this.commandCrouch) return true;
     if (name === 'fire' && this.keys.get('KeyX') && this.laptopKey('KeyX')) return true;
     if (name === 'aim' && (this.aimToggled || this.commandHeld())) return true;
     const code = Settings.data.keybinds[name];

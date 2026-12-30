@@ -36,7 +36,8 @@ export class PlayerTarget {
 
     const head = this.hitboxes[0];
     head.a.set(p.x, p.y + h - 0.16, p.z);
-    head.b.set(p.x, p.y + h - 0.02, p.z);
+    // The capsule end is the centre of its rounded cap.
+    head.b.set(p.x, p.y + h - head.radius, p.z);
 
     const torso = this.hitboxes[1];
     torso.a.set(p.x, p.y + h * 0.46, p.z);

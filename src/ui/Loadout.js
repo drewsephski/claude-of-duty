@@ -109,7 +109,10 @@ export class Loadout {
       [keyLabel(binds.crouch), 'Crouch'], [keyLabel(binds.reload), 'Reload'],
       [keyLabel(binds.pause), 'Pause']
     ];
-    if (COMMAND_KEYS.some(shortcut)) guide.splice(3, 0, ['⌘', 'Hold aim']);
+    if (COMMAND_KEYS.some(shortcut)) {
+      guide.splice(3, 0, ['⌘', 'Hold aim']);
+      if (binds.crouch === 'KeyC') guide.splice(6, 0, ['⌘ C', 'Duck / stand']);
+    }
     this.el.querySelector('.guide').replaceChildren(...guide.map(([key, action]) => {
       const pair = document.createElement('span');
       const kbd = document.createElement('kbd');

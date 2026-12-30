@@ -246,8 +246,9 @@ export class Menu {
     binds.className = 'group bindings';
     const help = document.createElement('p');
     help.className = 'controls-help';
+    const duck = Settings.data.keybinds.crouch === 'KeyC' ? 'Tap C to duck or stand while holding ⌘. ' : '';
     const command = COMMAND_KEYS.length
-      ? 'Hold ⌘ to aim and tap X to fire. Release ⌘ before pressing W or R to avoid closing or reloading the tab. '
+      ? 'Hold ⌘ to aim and tap X to fire. ' + duck + 'Release ⌘ before pressing W or R to avoid closing or reloading the tab. '
       : '';
     const laptop = Settings.data.controls !== 'mouse'
       ? command + 'Use arrows to look, X to fire and Z to toggle aim. Custom bindings override these shortcuts. '

@@ -142,3 +142,59 @@ test('Mac Command holds the scope on both laptop inputs and leaves mouse aim alo
   await page.keyboard.up('MetaLeft');
   session.assertClean();
 });
+
+test('Mac scoped crouch works with quick taps and missing C releases', async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'MacIntel' }));
+  const session = await boot(page);
+  const scope = page.locator('#scope');
+  await page.keyboard.press('m');
+  for (const [mode, command] of [['keyboard', 'MetaLeft'], ['trackpad', 'MetaRight']]) {
+    await page.locator('[data-device="' + mode + '"]').click();
+    await page.locator('.deploy').click();
+    await page.evaluate(() => { window.__game.player.spawnProtect = 100; });
+    await page.keyboard.down(command);
+    await expect(scope).toBeVisible();
+    await page.keyboard.press('c');
+    await page.waitForFunction(() => window.__game.player.stanceBlend > 0.99);
+    expect(await page.evaluate(() => {
+      const g = window.__game;
+      const head = g.playerTarget.hitboxes[0];
+      const top = head.b.clone();
+      top.y += head.radius;
+      return g.director.characters.every(c => g.world.bvh.occluded(c.rig.joints[0], top)
+        && g.world.bvh.occluded(c.rig.joints[0], g.player.eye));
+    })).toBe(true);
+    await expect(scope).toBeVisible();
+    await page.keyboard.press('c');
+    await page.waitForFunction(() => window.__game.player.stanceBlend < 0.01);
+    // Some Mac browsers send keydown only until Command is released.
+    const pressC = (repeat = false) => page.evaluate(repeat => {
+      const event = new KeyboardEvent('keydown', { code: 'KeyC', key: 'c', metaKey: true, cancelable: true, repeat });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    }, repeat);
+    // Headless trackpad mode skips pointer lock, so only keyboard mode
+    // captures browser shortcuts in this test.
+    expect(await pressC()).toBe(mode === 'keyboard');
+    await pressC(true);
+    await page.waitForFunction(() => window.__game.player.crouched);
+    await pressC();
+    await page.waitForFunction(() => !window.__game.player.crouched);
+    await expect(scope).toBeVisible();
+    await pressC();
+    await page.waitForFunction(() => window.__game.player.crouched);
+    await page.keyboard.up(command);
+    await expect(scope).toBeHidden();
+    await page.waitForFunction(() => !window.__game.player.crouched);
+    await page.keyboard.press('z');
+    await expect(scope).toBeVisible();
+    await page.keyboard.down('c');
+    await page.waitForFunction(() => window.__game.player.crouched);
+    await page.keyboard.up('c');
+    await page.waitForFunction(() => !window.__game.player.crouched);
+    await expect(scope).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('q');
+  }
+  session.assertClean();
+});

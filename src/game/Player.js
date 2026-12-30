@@ -109,7 +109,7 @@ export class Player {
     this.pitchKick = new Spring(0, 26, 0.62);
     this.yawKick = new Spring(0, 24, 0.66);
     this.rollKick = new Spring(0, 18, 0.7);
-    this.heightSpring = new Spring(this.eyeHeight, 17, 1.0);
+    this.heightSpring = new Spring(this.eyeHeight, 26, 1.0);
     this.landDip = new Spring(0, 19, 0.72);
     this.breath = 0;
 
@@ -263,11 +263,13 @@ export class Player {
     if (wantCrouch && this.stance !== STANCE.CROUCH) {
       this.stance = STANCE.CROUCH;
     } else if (!wantCrouch && this.stance === STANCE.CROUCH) {
-      this.controller.setHeight(this.controller.crouchHeight);
       if (this.controller.canStand()) this.stance = STANCE.STAND;
     }
-    const targetBlend = this.stance === STANCE.CROUCH ? 1 : 0;
-    this.stanceBlend = damp(this.stanceBlend, targetBlend, 13, dt);
+    // A single transition moves the eye and hitboxes together. Filtering
+    // the eye again at render time let the scope see over cover from a crouch.
+    this.heightSpring.target = this.crouched ? this.crouchEyeHeight : this.eyeHeight;
+    this.heightSpring.update(dt);
+    this.stanceBlend = (this.eyeHeight - this.heightSpring.value) / (this.eyeHeight - this.crouchEyeHeight);
     this.controller.setHeight(
       THREE.MathUtils.lerp(this.controller.standHeight, this.controller.crouchHeight, this.stanceBlend)
     );
@@ -422,7 +424,7 @@ export class Player {
    */
   _allowedLean(direction) {
     if (direction === 0) return 0;
-    const eyeY = THREE.MathUtils.lerp(this.eyeHeight, this.crouchEyeHeight, this.stanceBlend);
+    const eyeY = this.heightSpring.value;
     const cos = Math.cos(this.yaw), sin = Math.sin(this.yaw);
     _leanDir.set(cos * direction, 0, -sin * direction);
 
@@ -485,10 +487,6 @@ export class Player {
     const c = this.controller;
     this._renderPosition.lerpVectors(this._prevPosition, c.position, alpha);
 
-    const standEye = THREE.MathUtils.lerp(this.eyeHeight, this.crouchEyeHeight, this.stanceBlend);
-    this.heightSpring.target = standEye;
-    this.heightSpring.update(dt);
-
     // walk cycle drives a figure-eight, scaled by actual speed
     const speedNorm = this.speedNorm;
     const grounded = c.grounded;
@@ -537,10 +535,9 @@ export class Player {
     // information; the travel time is what makes it a decision.
     this.leanBlend = damp(this.leanBlend, this.lean, 11, dt);
 
-    // Where the eye belongs this frame if it sat rigidly on the body.
-    const targetEyeY = this._renderPosition.y
-      + this.heightSpring.value + this.landDip.value * 0.055
-      - Math.abs(this.leanBlend) * LEAN_DROP;
+    // Smooth only terrain changes, independently of crouching.
+    const targetEyeY = this._renderPosition.y + this.eyeHeight
+      + this.landDip.value * 0.055 - Math.abs(this.leanBlend) * LEAN_DROP;
 
     // Chase it rather than snap to it, but only on the ground: in the air the
     // whole point is that the body's vertical motion is the motion, and lagging
@@ -555,7 +552,7 @@ export class Player {
     }
 
     this.eye.copy(this._renderPosition);
-    this.eye.y = this._eyeY;
+    this.eye.y = this._eyeY + this.heightSpring.value - this.eyeHeight;
 
     const cos = Math.cos(this.yaw), sin = Math.sin(this.yaw);
     const bob = this.bobAmount.value;

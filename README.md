@@ -49,7 +49,9 @@ rifle and keeps your street choice for later.
 | Keyboard | Arrow keys | `X` | Tap `Z` to toggle |
 
 On Mac in Trackpad or Keyboard mode, hold either `⌘ Command` key to aim,
-tap `X` to shoot and release Command to lower the scope. Release Command
+tap `X` to shoot and release Command to lower the scope. While holding
+Command, tap `C` once to duck and again to stand. Releasing Command also
+ends this crouch. With `Z` or mouse aim, hold `C` as usual. Release Command
 before pressing `W` or `R` to avoid browser shortcuts. Use `Z` to stay
 scoped while moving.
 

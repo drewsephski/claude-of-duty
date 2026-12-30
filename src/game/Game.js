@@ -643,7 +643,7 @@ export class Game {
     this.player.yaw = Math.atan2(-dx, -dz);
     this.player.pitch = this.towers ? Math.atan2(face.y - _spawn.y - 0.29, Math.hypot(dx, dz)) : 0;
     this.playerTarget.sync();
-    this.input.aimToggled = false;
+    this.input.resetAim();
     this.weapon.reset();
     this.hud.hideRespawn();
     this.hud.setDeathFade(0);
