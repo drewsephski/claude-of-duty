@@ -584,9 +584,12 @@ void main(){
     hdr = max(hdr, vec3(0.0));
   }
 
-  vec3 bloom = texture(uBloom, uv).rgb;
-  float dirt = uEdgeFilter ? 1. : 0.55 + 0.45 * fbm(uv * vec2(7.0, 4.0), 3, 0.6);
-  hdr = hdr * exposure + bloom * uBloomStrength * mix(1.0, dirt, uLensDirt);
+  hdr *= exposure;
+  if(uBloomStrength > 0.){
+    vec3 bloom = texture(uBloom, uv).rgb;
+    float dirt = uEdgeFilter ? 1. : 0.55 + 0.45 * fbm(uv * vec2(7.0, 4.0), 3, 0.6);
+    hdr += bloom * uBloomStrength * mix(1.0, dirt, uLensDirt);
+  }
 
   vec3 logColor = log2(max(AGX_IN * hdr, vec3(1e-10)));
   vec3 coord = clamp((logColor + 12.47393) / 16.5, 0., 1.);

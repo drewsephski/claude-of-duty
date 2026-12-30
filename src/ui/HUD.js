@@ -81,6 +81,7 @@ export class HUD {
     this.killEntries = [];
     this.damageArrows = [];
     this.damageNumbers = [];
+    this.spareNumbers = Array.from({ length: 15 }, () => ({ el: document.createElement('div'), life: 0 }));
     this.damageFlash = 0;
     this.visible = false;
     this._compassYaw = 999;
@@ -133,14 +134,15 @@ export class HUD {
 
   /** Floating damage number at a projected screen position. */
   showDamageNumber(amount, screenX, screenY, headshot) {
-    if (this.damageNumbers.length > 14) return;
-    const el = document.createElement('div');
+    const entry = this.spareNumbers.pop();
+    if (!entry) return;
+    const el = entry.el;
     el.className = `dmg-num${headshot ? ' head' : ''}`;
     el.textContent = String(Math.round(amount));
     el.style.left = `${screenX}px`;
     el.style.top = `${screenY}px`;
     this.el.appendChild(el);
-    const entry = { el, life: 0.9 };
+    entry.life = .9;
     this.damageNumbers.push(entry);
   }
 
@@ -302,6 +304,15 @@ export class HUD {
 
   /** Directional damage arrow, angle relative to the player's facing. */
   showDamageDirection(bearing, yaw) {
+    // A burst from one direction should refresh a single readable arrow.
+    for (const arrow of this.damageArrows) {
+      if (Math.cos(arrow.bearing - bearing) < .98) continue;
+      arrow.life = 1.5;
+      arrow.bearing = bearing;
+      arrow.el.style.transform = `rotate(${bearing + yaw}rad)`;
+      arrow.el.style.opacity = '1';
+      return;
+    }
     const el = document.createElement('div');
     el.className = 'dmg-arrow';
     el.style.transform = `rotate(${bearing + yaw}rad)`;
@@ -400,7 +411,7 @@ export class HUD {
     for (let i = this.damageNumbers.length - 1; i >= 0; i--) {
       const n = this.damageNumbers[i];
       n.life -= dt;
-      if (n.life <= 0) { n.el.remove(); this.damageNumbers.splice(i, 1); }
+      if (n.life <= 0) { n.el.remove(); this.spareNumbers.push(n); this.damageNumbers.splice(i, 1); }
     }
   }
 
@@ -415,7 +426,7 @@ export class HUD {
     this.killEntries.length = 0;
     for (const a of this.damageArrows) a.el.remove();
     this.damageArrows.length = 0;
-    for (const n of this.damageNumbers) n.el.remove();
+    for (const n of this.damageNumbers) { n.el.remove(); this.spareNumbers.push(n); }
     this.damageNumbers.length = 0;
     this.damageFlash = 0;
     this.dom.damageVignette.style.opacity = '0';

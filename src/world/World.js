@@ -10,9 +10,9 @@ import { ClothSystem, CableSystem } from './ClothSystem.js';
 
 // Separate index buffers let the camera and each shadow cascade discard
 // sections of the map-wide meshes. All cells share the vertex upload.
-function staticCells(batch, applyShelter) {
+export function staticCells(batch, applyShelter = null) {
   const source = batch.build();
-  applyShelter(source);
+  applyShelter?.(source);
   if (!['props', 'ground', 'foliage', 'perimeter', 'clutter', 'market'].includes(batch.name)) return [source];
   const cellSize = batch.name === 'ground' ? 32 : 20;
   const cells = new Map();
@@ -70,7 +70,8 @@ export class World {
     const extent = new THREE.Vector2();
     this.contacts = bakeContacts(data.batches, extent, data.coverPoints);
     this.skyline = bakeSkyline(data.buildings, extent);
-    this.applyShelter = bakeShelter(this.skyline);
+    this.probes = bakeShelter(this.skyline);
+    this.applyShelter = this.probes.apply;
     staticMat.uniforms.uSkyline = { value: this.skyline };
     staticMat.defines.STREET_CONTACTS = 1;
     staticMat.uniforms.uContactMap = { value: this.contacts };
@@ -102,7 +103,7 @@ export class World {
       }
     }
 
-    installStaticCulling(this.scene, this.meshes);
+    this.visibility = installStaticCulling(this.scene, this.meshes, data.buildings);
 
     // Keep building and street proxies separate. At native shadow density
     // the nearest cascade still needs the actual people, trees and props.
@@ -149,6 +150,7 @@ export class World {
     if (id === 'duel') this.duel ??= buildDuel(this);
     if (this.towers) this.towers.mesh.visible = id === 'towers';
     if (this.duel) this.duel.mesh.visible = id === 'duel';
+    this.visibility.barriers = id === 'duel' ? this.duel.barriers : null;
     this.bvh = id === 'towers' ? this.towers.bvh : id === 'duel' ? this.duel.bvh : this.streetBvh;
   }
 

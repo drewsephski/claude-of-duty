@@ -34,6 +34,7 @@ export class Input {
     this.pressedThisFrame = new Set();
     this.releasedThisFrame = new Set();
     this._look = { x: 0, y: 0 };
+    this.fireLook = { x: 0, y: 0 };
     this.mouseDX = 0;
     this.mouseDY = 0;
     this.wheel = 0;
@@ -72,6 +73,7 @@ export class Input {
         e.preventDefault();
       }
       if (e.repeat) return;
+      if (e.code === Settings.data.keybinds.fire || (e.code === 'KeyX' && this.laptopKey(e.code))) this._markTrigger();
       if (COMMAND_KEYS.includes(e.code) && this.laptopKey(e.code)) this.aimToggled = false;
       // ⌘C may never deliver keyup. Handle each distinct press here so a
       // short tap survives between steps and the shared slide key stays up.
@@ -152,7 +154,7 @@ export class Input {
       e.preventDefault();
       if (e.button === 2) this.aimToggled = false;
       if (e.button < 3) {
-        if (!this.buttons[e.button]) this.buttonsPressed[e.button] = true;
+        if (!this.buttons[e.button]) this._buttonPress(e.button);
         this.buttons[e.button] = true;
       }
     });
@@ -372,13 +374,16 @@ export class Input {
    */
   inject({ key, down, look, button }) {
     if (key !== undefined) {
-      if (down && !this.keys.get(key)) this.pressedThisFrame.add(key);
+      if (down && !this.keys.get(key)) {
+        if (key === Settings.data.keybinds.fire || (key === 'KeyX' && this.laptopKey(key))) this._markTrigger();
+        this.pressedThisFrame.add(key);
+      }
       if (!down) this.releasedThisFrame.add(key);
       this.keys.set(key, !!down);
     }
     if (look) { this.mouseDX += look.x || 0; this.mouseDY += look.y || 0; }
     if (button !== undefined) {
-      if (down && !this.buttons[button]) this.buttonsPressed[button] = true;
+      if (down && !this.buttons[button]) this._buttonPress(button);
       this.buttons[button] = !!down;
     }
   }
@@ -452,11 +457,30 @@ export class Input {
     return this._look;
   }
 
+  _buttonPress(button) {
+    this.buttonsPressed[button] = true;
+    if (Settings.data.keybinds.fire === 'Mouse' + button) this._markTrigger();
+  }
+
+  // Only motion preceding the edge belongs to that shot. Rendering still
+  // consumes the entire delta exactly once, even on a zero-step frame.
+  _markTrigger() {
+    this._readLook(this.fireLook);
+  }
+
+  _readLook(out) {
+    const s = Settings.data.sensitivity * .0022;
+    out.x = this.mouseDX * s;
+    out.y = this.mouseDY * s * (Settings.data.invertY ? -1 : 1);
+  }
+
   /** Accumulated mouse delta in radians. The returned vector is reused. */
   consumeLook() {
-    const s = Settings.data.sensitivity * 0.0022;
-    this._look.x = this.mouseDX * s;
-    this._look.y = this.mouseDY * s * (Settings.data.invertY ? -1 : 1);
+    this._readLook(this._look);
+    // If a high-refresh frame presents before the next simulation tick,
+    // the pending click is now relative to the newly displayed direction.
+    this.fireLook.x -= this._look.x;
+    this.fireLook.y -= this._look.y;
     this.mouseDX = 0;
     this.mouseDY = 0;
     return this._look;
@@ -464,6 +488,7 @@ export class Input {
 
   /** Drop any edge nobody consumed, so it cannot leak into the next frame. */
   endFrame() {
+    this.fireLook.x = this.fireLook.y = 0;
     this.pressedThisFrame.clear();
     this.releasedThisFrame.clear();
     this.buttonsPressed[0] = this.buttonsPressed[1] = this.buttonsPressed[2] = false;

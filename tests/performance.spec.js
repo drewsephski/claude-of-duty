@@ -124,7 +124,8 @@ test('memory and GPU resources stay bounded during a long fight', async ({ page 
 
 async function combatSample(page, dynamic, sweep = false) {
   await page.setViewportSize({ width: 1440, height: 900 });
-  const session = await boot(page, dynamic ? '?auto=1&dynres=1' : '?auto=1');
+  const mode = process.env.GAME_RENDERER || 'auto';
+  const session = await boot(page, '?auto=1&dynres=' + Number(dynamic) + '&renderer=' + mode);
   await makeInvulnerable(page);
   await page.evaluate(() => {
     window.__harness.engageNearestEnemy(14);
@@ -158,6 +159,8 @@ async function combatSample(page, dynamic, sweep = false) {
     const total = durations.reduce((sum, ms) => sum + ms, 0);
     return {
       renderer, frames, nativeFrames,
+      lighting: g.graph.streetLighting,
+      presentation: g.graph.presentation?.canvas.isConnected ? 'webgpu' : 'webgl',
       fps: frames * 1000 / total,
       frameMs: {
         p50: durations[frames / 2], p95: durations[Math.floor(frames * .95)],

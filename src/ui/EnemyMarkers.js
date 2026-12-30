@@ -10,9 +10,14 @@ export class EnemyMarkers {
     this.ndc = new THREE.Vector3();
   }
 
+  reserve(count) {
+    while (this.items.length < count) this.create();
+  }
+
   create() {
     const el = document.createElement('div');
     el.className = 'hostile';
+    el.hidden = true;
     el.setAttribute('aria-hidden', 'true');
     el.innerHTML = '<span></span><i></i>';
     this.root.append(el);
@@ -25,13 +30,13 @@ export class EnemyMarkers {
     for (const { el } of this.items) if (!el.hidden) el.hidden = true;
   }
 
-  update(actors, camera, bvh, scope) {
+  update(actors, camera, bvh, scope, alpha = 1) {
     const { head, ndc } = this;
     const w = window.innerWidth, h = window.innerHeight;
     let count = 0, nearest = .23, focus = null;
     for (const actor of actors) {
       if (!actor.alive || !actor.mesh.visible) continue;
-      actor.getEyePosition(head);
+      actor.getEyePosition(head, alpha);
       ndc.copy(head).project(camera);
       if (ndc.z < -1 || ndc.z >= 1 || Math.abs(ndc.x) > .98 || Math.abs(ndc.y) > .98) continue;
       const distance = head.distanceTo(camera.position);

@@ -12,8 +12,8 @@ export class Loading {
     this.el.id = 'loading';
     this.el.innerHTML = `
       <div class="brand">Claude of Duty</div>
-      <div class="bar"><div class="fill"></div></div>
-      <div class="stage">Initialising</div>`;
+      <div class="bar" role="progressbar" aria-label="Loading game"><div class="fill"></div></div>
+      <div class="stage" role="status">Initialising</div>`;
     root.appendChild(this.el);
     this.fill = /** @type {HTMLDivElement} */ (this.el.querySelector('.fill'));
     this.stageEl = this.el.querySelector('.stage');
@@ -32,7 +32,7 @@ export class Loading {
     if (this._pending) this.timings.push({ stage: this._pending, ms: Math.round(now - this._last) });
     this._pending = label;
     this._last = now;
-    this.fill.style.width = `${Math.round(fraction * 100)}%`;
+    this.progress(fraction);
     this.stageEl.textContent = label;
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     this._last = performance.now();
@@ -45,9 +45,15 @@ export class Loading {
    * browser the user thinks has crashed.
    */
   async tick(fraction, label) {
-    this.fill.style.width = `${Math.round(fraction * 100)}%`;
+    this.progress(fraction);
     if (label) this.stageEl.textContent = label;
     await new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+
+  progress(fraction) {
+    const percent = Math.round(fraction * 100);
+    this.fill.style.width = percent + '%';
+    this.fill.parentElement.setAttribute('aria-valuenow', String(percent));
   }
 
   done() {

@@ -12,6 +12,9 @@ uniform bool uForward;
 uniform vec3 uSunDirection;
 uniform vec3 uSunColor;
 uniform vec3 uSkySH[9];
+#ifdef LOCAL_PROBE
+uniform vec4 uLocalProbe;
+#endif
 uniform vec3 uHorizonColor;
 uniform vec3 uZenithColor;
 uniform vec3 uGroundColor;
@@ -218,7 +221,7 @@ SurfaceOut shadeSurface(vec3 worldPos, vec3 N, vec3 V, vec3 albedo, float rough,
     float pndl = max(dot(N, Lp), 0.0);
     if(pndl <= 0.0) continue;
     float att = clamp(1.0 - dist/radius, 0.0, 1.0);
-    att = att*att / (1.0 + dist*dist*0.35);
+    att = att*att / (1.0 + dist2*0.35);
     vec3 H = normalize(Lp + V);
     float ndh = max(dot(N,H), 0.0);
     vec3 F = fresnelSchlick(max(dot(V,H),0.0), f0);
@@ -259,19 +262,30 @@ SurfaceOut shadeSurface(vec3 worldPos, vec3 N, vec3 V, vec3 albedo, float rough,
   ambient += diffuseAlbedo * bounce * ao;
   vec3 R = reflect(-V, N);
   vec3 envSpec = skyProbe(normalize(mix(R, N, rough*rough*0.75)));
-  float horizonFade = clamp(1.0 + dot(R, N), 0.0, 1.0);
-  ambient += envSpec * envBRDFApprox(f0, rough, ndv) * ao * horizonFade * mix(0.35, 1.0, metal);
+#ifdef LOCAL_PROBE
+  // Modulate the sun-independent SH fill by the local opening. The first
+  // moment points toward shelter. Metals reflect that side of the street.
+  float shelter = clamp(uLocalProbe.x + dot(N.xz, uLocalProbe.yz), 0., 1.);
+  ambient *= 1. - .44 * shelter;
+  ambient += diffuseAlbedo * ao * uHorizonColor * uLocalProbe.w * vec3(.12,.085,.054);
+  float wall = clamp(uLocalProbe.x + 1.75 * dot(R.xz, uLocalProbe.yz), 0., 1.);
+  wall *= 1. - smoothstep(.12, .84, R.y) * (1. - uLocalProbe.x);
+  envSpec = mix(envSpec, uHorizonColor * (.10 + .31*uLocalProbe.w) * vec3(1.,.87,.71), wall);
+#endif
+  ambient += envSpec * envBRDFApprox(f0, rough, ndv) * ao * mix(0.35, 1.0, metal);
 
   o.direct = direct;
   o.ambient = ambient;
   return o;
 }
 
-vec3 applyAerial(vec3 color, float dist, vec3 viewDir){
-  float f = 1.0 - exp(-dist * uFogDensity);
+vec4 aerialPerspective(float dist, vec3 viewDir){
+  // More suspended dust near the road, with a longer view above roofs.
+  float f = 1.0 - exp(-dist * uFogDensity * (1. + .46 * smoothstep(12.,65.,dist)
+    * (1. - smoothstep(.025,.32,viewDir.y))));
   float sunAmount = max(dot(viewDir, uSunDirection), 0.0);
   vec3 fog = mix(uFogColor, uFogColor * 1.25 + uSunColor * 0.06, pow(sunAmount, 6.0));
-  return mix(color, fog, clamp(f, 0.0, 1.0));
+  return vec4(fog, clamp(f, 0.0, 1.0));
 }
 `;
 
@@ -645,6 +659,11 @@ void main(){
   if (vWorldPos.y < .35 && up > .78) {
     vec2 p = vWorldPos.xz;
     albedo *= 1. - street.r * .68;
+    // Windblown sediment gathers in the lee of walls. Use the baked
+    // horizon and weather channels instead of another material read.
+    float sediment = smoothstep(.25, .73, macro2 + .35 * street.r);
+    albedo *= mix(vec3(.84,.83,.81), vec3(1.09,1.04,.97), sediment);
+    orm.g = mix(orm.g, .89, sediment * .41);
     // Stagger the sidewalk slabs. Fade fine joints before they alias.
     if (abs(p.x) > 7.45 && abs(p.x) < 10.25 && layer == 2.) {
       vec2 grid = vec2((abs(p.x) - 7.45) / .92, p.y / 1.32);
@@ -764,12 +783,12 @@ void main(){
 
   vec3 mapN = nrm.xyz * 2.0 - 1.0;
   mapN.xy *= uDetailStrength * mix(1.0, 0.35, clamp(viewDist / 60.0, 0.0, 1.0));
-  vec3 N = perturbNormal(normalize(vNormal), vUv, normalize(mapN));
+  vec3 N = perturbNormal(normalize(vNormal), vUv, mapN);
 
 #ifdef FOLIAGE
   if (!gl_FrontFacing) N = -N;
 #endif
-  float viewDepth = -(viewMatrix * vec4(vWorldPos, 1.0)).z;
+  float viewDepth = 1. / gl_FragCoord.w;
 
 #if defined(STREET_CONTACTS) || defined(FOLIAGE)
   // Native rendering writes only radiance. Most of the street is rough
@@ -813,7 +832,8 @@ void main(){
       radiance += uHorizonColor * (.024 + .24 * grazing*grazing*grazing) * polish;
     }
 #endif
-    outDirect = vec4(applyAerial(radiance, viewDist, -V), 0.);
+    vec4 haze = aerialPerspective(viewDist, -V);
+    outDirect = vec4(mix(radiance, haze.rgb, haze.a), 0.);
     return;
   }
 #endif
@@ -831,6 +851,12 @@ void main(){
    * rig tracks the scene instead of looking pasted on.
    */
   float shadowFloor = uViewmodelLight * 0.55;
+#ifdef LOCAL_PROBE
+  shadowFloor *= 1. - .74 * uLocalProbe.x;
+  // Broaden subpixel highlights as a bevel turns edge-on.
+  vec3 dx = dFdx(N), dy = dFdy(N);
+  rough = sqrt(min(1., rough*rough + min(.08, .18*(dot(dx,dx)+dot(dy,dy)))));
+#endif
   SurfaceOut s = shadeSurface(vWorldPos, N, V, albedo, rough, metal, ao, viewDepth, 1.0, shadowFloor);
 
   vec3 direct = s.direct;
@@ -867,6 +893,9 @@ void main(){
     // sky's blue is why a grey receiver kept rendering as navy.
     vec3 irrUp = shIrradiance(vec3(0.0, 1.0, 0.0));
     float fillLum = dot(irrUp, vec3(0.2126, 0.7152, 0.0722));
+#ifdef LOCAL_PROBE
+    fillLum *= 1. - .32 * uLocalProbe.x;
+#endif
     float fill = max(dot(N, normalize(V + vec3(0.0, 0.55, 0.0))), 0.0);
     float wrap = 0.40 + 0.60 * fill;
     // Keep specular metal distinct from the matte furniture. A broad
@@ -882,12 +911,9 @@ void main(){
       + mix(vec3(.012), albedo, metal) * skyStrip * (1. - rough) * .32);
   }
 
-  // aerial perspective is applied to the combined result later; split it here
-  float fogAmount = 1.0 - exp(-viewDist * uFogDensity);
-  float sunAmount = max(dot(-V, uSunDirection), 0.0);
-  vec3 fog = mix(uFogColor, uFogColor * 1.3 + uSunColor * 0.05, pow(sunAmount, 6.0));
-  direct = mix(direct, vec3(0.0), clamp(fogAmount, 0.0, 1.0));
-  ambient = mix(ambient, fog, clamp(fogAmount, 0.0, 1.0));
+  vec4 haze = aerialPerspective(viewDist, -V);
+  direct *= 1. - haze.a;
+  ambient = mix(ambient, haze.rgb, haze.a);
 
   if (uForward) {
     outDirect = vec4(direct + ambient, 0.);

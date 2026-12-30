@@ -66,6 +66,11 @@ export function installHarness(game) {
       const flat = Math.hypot(dx, dz) || 1e-6;
       game.player.yaw = Math.atan2(-dx, -dz);
       game.player.pitch = Math.atan2(dy, flat);
+      // A harness camera cut can be followed by a shot in the same tick.
+      // Keep the actual camera in sync with the requested orientation.
+      game.player.viewYaw = game.player.yaw;
+      game.player.viewPitch = game.player.pitch;
+      game.player.applyToCamera(game.camera);
       return { yaw: game.player.yaw, pitch: game.player.pitch };
     },
 

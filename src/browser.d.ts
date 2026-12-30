@@ -1,3 +1,4 @@
+/// <reference types="@webgpu/types" />
 // Vite substitution, game automation and optional browser APIs.
 declare const __BUILD_STAMP__: string;
 

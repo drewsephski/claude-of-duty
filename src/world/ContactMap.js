@@ -133,9 +133,12 @@ export function bakeSkyline(buildings, bounds) {
 // The per-vertex result is shared by all draw cells and both lighting paths.
 export function bakeShelter(skyline) {
   const { data, width, height } = skyline.image;
-  const shade = new Float32Array(width * height);
+  // First angular moments of the blocked sky, and the mean facade
+  // reflectance in that solid angle. Reuse the eight horizon traces.
+  const field = new Float32Array(width * height * 4);
   for (let k = 0; k < 8; k++) {
     const angle = k * Math.PI / 4;
+    const cos = Math.cos(angle), sin = Math.sin(angle);
     const steps = [1, 2, 3, 5, 8, 12, 18, 26].map(r => ({
       dx: Math.round(Math.cos(angle) * r * 2),
       dz: Math.round(Math.sin(angle) * r * 2),
@@ -143,18 +146,40 @@ export function bakeShelter(skyline) {
     }));
     for (let z = 0; z < height; z++) {
       for (let x = 0; x < width; x++) {
-        let horizon = 0;
+        let horizon = 0, reflectance = 0;
         for (const { dx, dz, distanceSq } of steps) {
           const i = x + dx, j = z + dz;
           if (i < 0 || j < 0 || i >= width || j >= height) break;
-          const roof = data[(j * width + i) * 4 + 3] * .1;
-          horizon = Math.max(horizon, roof * roof / (roof * roof + distanceSq));
+          const offset = (j * width + i) * 4;
+          const roof = data[offset + 3] * .1;
+          const blocked = roof * roof / (roof * roof + distanceSq);
+          if (blocked > horizon) {
+            horizon = blocked;
+            reflectance = data[offset] / 255;
+          }
         }
-        shade[z * width + x] += horizon / 8;
+        const i = z * width + x;
+        field[i*4] += horizon / 8;
+        field[i*4+1] += horizon * cos / 8;
+        field[i*4+2] += horizon * sin / 8;
+        field[i*4+3] += horizon * reflectance / 8;
       }
     }
   }
-  return geometry => {
+  const sample = (position, out) => {
+    const x = THREE.MathUtils.clamp(position.x * 2 + width / 2 - .5, 0, width - 1.001);
+    const z = THREE.MathUtils.clamp(position.z * 2 + height / 2 - .5, 0, height - 1.001);
+    const left = Math.floor(x), top = Math.floor(z);
+    const row = width * 4;
+    const fade = 1 - THREE.MathUtils.smoothstep(position.y, 1.5, 11);
+    for (let channel = 0; channel < 4; channel++) {
+      const i = row * top + left * 4 + channel;
+      const a = THREE.MathUtils.lerp(field[i], field[i+4], x-left);
+      const b = THREE.MathUtils.lerp(field[i+row], field[i+row+4], x-left);
+      out.setComponent(channel, THREE.MathUtils.lerp(a,b,z-top) * fade);
+    }
+  };
+  const apply = geometry => {
     const { position, normal } = geometry.attributes;
     const bytes = new Uint8Array(position.count);
     for (let i = 0; i < bytes.length; i++) {
@@ -162,8 +187,9 @@ export function bakeShelter(skyline) {
       const z = Math.floor(position.getZ(i) * 2 + height / 2 + normal.getZ(i));
       if (x < 0 || z < 0 || x >= width || z >= height) continue;
       const heightFade = 1 - THREE.MathUtils.smoothstep(position.getY(i), 0, 11);
-      bytes[i] = Math.round(255 * shade[z * width + x] * heightFade);
+      bytes[i] = Math.round(255 * field[(z * width + x) * 4] * heightFade);
     }
     geometry.setAttribute('aShelter', new THREE.Uint8BufferAttribute(bytes, 1, true));
   };
+  return { sample, apply };
 }

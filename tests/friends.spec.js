@@ -27,11 +27,13 @@ test('friends connect, trade shots, respawn and leave a private room', async ({ 
       const { history, presented } = window.__game.online;
       return [history.hitboxes.length, presented.hitboxes.length];
     })).toEqual([11, 11]);
+    expect(await both(p => p.evaluate(() => window.__game.online.room.route)))
+      .toEqual([expect.stringMatching(/^(Direct|Relay)$/), expect.stringMatching(/^(Direct|Relay)$/)]);
     const links = await both(p => p.evaluate(() => {
       const { room, rival } = window.__game.online;
-      return [room.motion?.readyState, room.motion?.ordered, room.motion?.maxRetransmits, rival.rig.weaponId];
+      return [room.motion?.readyState, room.motion?.ordered, room.motion?.maxRetransmits, room.binaryMotion, rival.rig.weaponId];
     }));
-    expect(links).toEqual([['open', false, 0, 'smg'], ['open', false, 0, 'carbine']]);
+    expect(links).toEqual([['open', false, 0, true, 'smg'], ['open', false, 0, true, 'carbine']]);
     // Delay and drop some movement updates independently of reliable shots.
     await guest.evaluate(() => {
       const { room } = window.__game.online;
@@ -49,12 +51,22 @@ test('friends connect, trade shots, respawn and leave a private room', async ({ 
     expect(await both(state)).toEqual([[0,0,0,1], [0,0,0,1]]);
     // Put both controllers in an open stretch and let normal aim and
     // trigger input travel through WebRTC and the host's world raycasts.
-    await both((p, i) => p.evaluate(i => {
-      window.__harness.teleport(i ? 1.5 : -1.5, .12, -18);
-      window.__game.player.yaw = i ? Math.PI / 2 : -Math.PI / 2;
-      window.__game.player.pitch = -.10;
-    }, i));
-    await both(p => p.waitForFunction(() => Math.abs(window.__game.online.rival.position.z + 18) < .05));
+    const placePair = async () => {
+      await both((p, i) => p.evaluate(i => {
+        // The test deliberately relocates both peers. Move the receiving
+        // validation anchor too, without bypassing any subsequent checks.
+        const { online, player, match } = window.__game;
+        online.position.set(i ? -1.5 : 1.5, .12, -18);
+        online.motion.clear();
+        online.poses.length = 0;
+        online.poseStart = match.elapsed;
+        window.__harness.teleport(i ? 1.5 : -1.5, .12, -18);
+        player.yaw = i ? Math.PI / 2 : -Math.PI / 2;
+        player.pitch = -.10;
+      }, i));
+      await both(p => p.waitForFunction(() => Math.abs(window.__game.online.rival.position.z + 18) < .05));
+    };
+    await placePair();
     await guest.evaluate(() => window.__harness.fire(true));
     await page.waitForFunction(() => !window.__game.player.alive, null, { timeout: 5000 });
     await guest.evaluate(() => window.__harness.fire(false));
@@ -62,12 +74,7 @@ test('friends connect, trade shots, respawn and leave a private room', async ({ 
     await both(p => p.waitForFunction(() => window.__game.player.alive && window.__game.online.rival.alive));
     // Reverse directions, then play to a real clock expiry and rematch.
     await page.waitForFunction(() => window.__game.player.spawnProtect <= 0);
-    await both((p, i) => p.evaluate(i => {
-      window.__harness.teleport(i ? 1.5 : -1.5, .12, -18);
-      window.__game.player.yaw = i ? Math.PI / 2 : -Math.PI / 2;
-      window.__game.player.pitch = -.10;
-    }, i));
-    await both(p => p.waitForFunction(() => Math.abs(window.__game.online.rival.position.z + 18) < .05));
+    await placePair();
     await page.evaluate(() => window.__harness.fire(true));
     await guest.waitForFunction(() => !window.__game.player.alive, null, { timeout: 5000 });
     await page.evaluate(() => { window.__harness.fire(false); window.__game.match.timeLeft = .25; });

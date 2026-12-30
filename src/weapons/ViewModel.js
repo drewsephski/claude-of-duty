@@ -1,4 +1,4 @@
-import { MAG_IN, MAG_OUT } from './Arsenal.js';
+import { ARSENAL, MAG_IN, MAG_OUT } from './Arsenal.js';
 import * as THREE from 'three';
 import { GeometryBuilder } from '../world/GeometryBuilder.js';
 import {
@@ -73,6 +73,7 @@ export class ViewModel {
     const vmMaterial = (name) =>
       materialFactory.createViewmodel(name, prevViewProjection, { detailStrength: 1.6 });
 
+    this.models = new Map();
     const part = name => {
       const mesh = new THREE.Mesh(new THREE.BufferGeometry(), vmMaterial(name));
       mesh.frustumCulled = false;
@@ -105,6 +106,7 @@ export class ViewModel {
     this.root.add(this.weapon);
 
     this._buildOptic();
+    this.parts = [this.bodyMesh, this.supportHand, this.magazine, this.chargingHandle, this.bolt];
     this.equip('carbine');
 
     // ---- animation state
@@ -132,13 +134,25 @@ export class ViewModel {
     this.sightAxis = new THREE.Vector3();
     this.turnRate = new THREE.Vector2();
 
+    this.resetMotion();
+  }
+
+  resetMotion() {
+    this.turnRate.set(0, 0);
+    this.swaySpring.set(0, 0, 0);
+    this.recoilPos.set(0, 0, 0);
+    this.recoilRot.set(0, 0, 0);
+    this.boltSpring.set(0);
+    this.chSpring.set(0);
+    this.adsBlend = this.lowerBlend = this.sprintBlend = this.grenadeBlend = 0;
     this.posSpring.set(POSE.hip.p[0], POSE.hip.p[1], POSE.hip.p[2]);
     this.rotSpring.set(POSE.hip.r[0], POSE.hip.r[1], POSE.hip.r[2]);
   }
 
-  equip(id) {
-    if (id === this.primary) return;
-    this.primary = id;
+  // Keep all five loadouts resident. Building meshes in equip() used to
+  // block a frame while importing, triangulating and uploading a receiver.
+  model(id) {
+    if (this.models.has(id)) return this.models.get(id);
     const body = new GeometryBuilder(null, 'vm-body');
     buildPrimary(body, id);
     const hand = new GeometryBuilder(null, 'vm-hand');
@@ -148,14 +162,23 @@ export class ViewModel {
     const bolt = new GeometryBuilder(null, 'vm-bolt');
     const charger = new GeometryBuilder(null, 'vm-ch');
     buildAction(bolt, charger, id);
+    const model = [body, hand, mag, charger, bolt].map(b => b.build());
+    this.models.set(id, model);
+    return model;
+  }
+
+  warmGeometry() {
+    return ARSENAL.flatMap(gun => this.model(gun.id)).filter(geo => geo.index.count > 0);
+  }
+
+  equip(id) {
+    if (id === this.primary) return;
+    const model = this.model(id);
+    this.primary = id;
     this.pumpTime = 1;
-    for (const [mesh, builder] of [
-      [this.bodyMesh, body], [this.supportHand, hand], [this.magazine, mag],
-      [this.chargingHandle, charger], [this.bolt, bolt]
-    ]) {
-      mesh.visible = !builder.isEmpty();
-      mesh.geometry.dispose();
-      mesh.geometry = builder.build();
+    for (let i = 0; i < this.parts.length; i++) {
+      this.parts[i].geometry = model[i];
+      this.parts[i].visible = model[i].index.count > 0;
     }
     this.opticGroup.visible = id !== 'sniper';
     this._historyValid = false;
@@ -386,15 +409,15 @@ export class ViewModel {
 
     // ------------------------------------------------------------- inertia
     // The gun lags the aim. Fast flicks throw it wide, then it settles.
-    const swayScale = (1 - this.adsBlend * 0.72) * Settings.data.cameraShake;
+    const freedom = (1 - this.adsBlend) * Settings.cameraShake;
     // Pointer deltas accumulate between frames. Smooth angular velocity
     // in radians per second so a pan feels the same at 60 and 120 Hz.
     const invDt = 1 / Math.max(dt, .001);
     const turn = this.turnRate;
     turn.x = damp(turn.x, THREE.MathUtils.clamp(lookDelta.x * invDt, -3, 3), 32, dt);
     turn.y = damp(turn.y, THREE.MathUtils.clamp(lookDelta.y * invDt, -3, 3), 32, dt);
-    const lagX = THREE.MathUtils.clamp(-turn.x * .043, -.09, .09);
-    const lagY = THREE.MathUtils.clamp(turn.y * .037, -.075, .075);
+    const lagX = THREE.MathUtils.clamp(-turn.x * .018, -.024, .024);
+    const lagY = THREE.MathUtils.clamp(turn.y * .015, -.02, .02);
 
     // ------------------------------------------------------------ movement
     // Same gait the eye rig uses, blended rather than stepped, so the weapon
@@ -404,14 +427,13 @@ export class ViewModel {
     // The weapon trails the footfalls without drifting out of phase
     // when a jump, menu or weapon change interrupts the walk cycle.
     const phase = player.bobPhase - .32;
-    const freedom = (1 - this.adsBlend) * Settings.data.cameraShake;
     const lateral = player.velocity.x * Math.cos(player.yaw) - player.velocity.z * Math.sin(player.yaw);
     const strafe = THREE.MathUtils.clamp(lateral / 5, -1, 1) * freedom;
     const landing = THREE.MathUtils.clamp(player.landDip.value, -.65, .25) * freedom;
-    this.swaySpring.target.set(lagX * swayScale - strafe * .012, lagY * swayScale + landing * .039, strafe * .045);
+    this.swaySpring.target.set(lagX * freedom - strafe * .012, lagY * freedom + landing * .039, strafe * .045);
     this.swaySpring.update(dt);
     const bobAmt = player.bobStrength * settled
-      * (1 - this.adsBlend * 0.82) * Settings.data.cameraShake;
+      * (1 - this.adsBlend * 0.82) * Settings.cameraShake;
 
     const bobX = Math.sin(phase) * 0.0155 * bobAmt;
     // Matches the eye rig: a plain cosine at twice stride rate, no corners.
@@ -461,8 +483,8 @@ export class ViewModel {
     pos.z += this.recoilPos.value.z * 0.02 + load * .024;
 
     _euler.set(
-      this.rotSpring.value.x + bobPitch + landing * .058 + this.recoilRot.value.x * 0.02 + breathRot * 0.5 - turn.y * .015 * swayScale - load * .037,
-      this.rotSpring.value.y + this.recoilRot.value.y * 0.02 + breathRot - turn.x * .018 * swayScale,
+      this.rotSpring.value.x + bobPitch + landing * .058 + this.recoilRot.value.x * 0.02 + breathRot * 0.5 - turn.y * .015 * freedom - load * .037,
+      this.rotSpring.value.y + this.recoilRot.value.y * 0.02 + breathRot - turn.x * .018 * freedom,
       this.rotSpring.value.z + bobRoll + this.swaySpring.value.z + leanRoll + this.recoilRot.value.z * 0.02,
       'YXZ'
     );
@@ -529,11 +551,10 @@ export class ViewModel {
   }
 
   dispose() {
-    this.bodyMesh.geometry.dispose();
-    this.chargingHandle.geometry.dispose();
-    this.bolt.geometry.dispose();
-    this.magazine.geometry.dispose();
-    this.supportHand.geometry.dispose();
+    for (const model of this.models.values()) {
+      for (const geometry of model) geometry.dispose();
+    }
+    this.models.clear();
     this.grenadeMesh.geometry.dispose();
     this.glass.geometry.dispose();
     this.reticleMaterial.dispose();

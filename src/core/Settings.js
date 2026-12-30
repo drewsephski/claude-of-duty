@@ -107,6 +107,7 @@ export function resolveQualityLevel(value) {
 const DEFAULTS = {
   // Start at one render pixel per canvas pixel. Keep saved preferences.
   quality: 3,
+  competitive: false,
   sensitivity: 0.9,
   adsMultiplier: 0.72,
   fov: 90,
@@ -175,7 +176,10 @@ class SettingsStore {
       }
     } catch { /* storage unavailable — defaults are fine */ }
     const params = new URLSearchParams(location.search);
-    if (params.has('quality')) this.data.quality = params.get('quality');
+    if (params.has('quality')) {
+      this.data.competitive = params.get('quality') === 'competitive';
+      if (!this.data.competitive) this.data.quality = params.get('quality');
+    }
     if (params.has('grain')) this.data.filmGrain = parseFloat(params.get('grain'));
     if (params.has('dynres')) this.data.dynamicResolution = params.get('dynres') !== '0';
   }
@@ -223,10 +227,16 @@ class SettingsStore {
 
   onChange(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
 
-  get qualityLevel() { return resolveQualityLevel(this.data.quality); }
+  get qualityLevel() { return this.data.competitive ? 3 : resolveQualityLevel(this.data.quality); }
+
+  get cameraShake() {
+    return this.data.competitive ? Math.min(.2, this.data.cameraShake) : this.data.cameraShake;
+  }
 
   get preset() {
     const base = QUALITY_LEVELS[this.qualityLevel - 1];
+    // Leave the player's custom overrides intact for when they switch back.
+    if (this.data.competitive) return { ...base, level: 3, bloom: false, heatHaze: false };
     return { ...base, level: this.qualityLevel, ...this.data.overrides };
   }
 

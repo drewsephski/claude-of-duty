@@ -67,9 +67,10 @@ export class Weapon {
 
     this.shotIndex = 0;
     this.fireTimer = 0;
+    this.aimCamera = null;
+    this.clearTrigger();
     this.shellDelay = 0;
-    this.triggerHeld = false;
-    this.triggerPulled = false;
+
     this.burstRemaining = 0;
     this.reloading = false;
     this.reloadTimer = 0;
@@ -91,9 +92,24 @@ export class Weapon {
     return FIRE_MODE_NAME[this.fireMode];
   }
 
-  setTrigger(down) {
-    if (down && !this.triggerHeld) this.triggerPulled = true;
+  clearTrigger() {
+    this.triggerHeld = this.triggerPulled = this.player.wantsFire = false;
+    this.bufferTime = this.raiseTime = this.lookX = this.lookY = 0;
+    this.burstRemaining = 0;
+  }
+
+  setTrigger(down, pressed = down && !this.triggerHeld, look = null) {
     this.triggerHeld = down;
+    this.lookX = this.lookY = 0;
+    if (pressed) {
+      this.triggerPulled = true;
+      if (look) {
+        this.lookX = look.x * this.player.lookScale;
+        this.lookY = look.y * this.player.lookScale;
+      }
+      if (this.player.sprinting) this.raiseTime = .075;
+    }
+    this.player.wantsFire = down || this.bufferTime > 0 || this.burstRemaining > 0;
   }
 
   canFire() {
@@ -168,6 +184,7 @@ export class Weapon {
       this.vm.cancelAction();
     }
     if (this.reloading) {
+      this.bufferTime = this.raiseTime = 0;
       this.triggerPulled = false;
       this.reloadTimer -= dt;
       const progress = this.reloadProgress;
@@ -190,27 +207,30 @@ export class Weapon {
       return;
     }
 
-    if (this.player.sprinting) {
-      this.triggerPulled = false;
-      this.burstRemaining = 0;
-      return;
-    }
+    // A brief tap while bringing the rifle up or just before the next
+    // legal round should survive the cooldown. Never bank a whole queue.
+    this.raiseTime = Math.max(0, this.raiseTime - dt);
+    this.bufferTime = Math.max(0, this.bufferTime - dt);
+    if (this.triggerPulled) this.bufferTime = this.raiseTime + .05;
+    this.triggerPulled = false;
+    if (this.player.sprinting || this.raiseTime > 0 || !this.player.alive) return;
 
     let wantShot = false;
     if (this.fireMode === FIRE_MODE.AUTO) {
-      wantShot = this.triggerHeld;
+      wantShot = this.triggerHeld || this.bufferTime > 0;
     } else if (this.fireMode === FIRE_MODE.SEMI) {
-      wantShot = this.triggerPulled;
+      wantShot = this.bufferTime > 0;
     } else {
-      if (this.triggerPulled && this.burstRemaining === 0) this.burstRemaining = 3;
+      if (this.bufferTime > 0 && this.burstRemaining === 0) this.burstRemaining = 3;
+      this.bufferTime = 0;
       wantShot = this.burstRemaining > 0;
     }
-    this.triggerPulled = false;
-
     if (wantShot && this.canFire()) {
+      this.bufferTime = 0;
       this.fire(time);
       if (this.fireMode === FIRE_MODE.BURST) this.burstRemaining--;
     } else if (wantShot && this.ammo <= 0 && this.fireTimer <= 0 && !this.reloading) {
+      this.bufferTime = 0;
       this.fireTimer = 0.22;
       this.audio?.playDryFire(this.player.eye);
       this.boltLocked = true;
@@ -300,11 +320,17 @@ export class Weapon {
   }
 
   _shotDirection() {
-    // In duels trace from the last presented camera, including the
-    // visible breathing and recoil offsets, before adding weapon spread.
+    // Use the displayed breathing, lean and recoil in every game mode.
+    // Apply the pre-click part of an unpresented flick to this ray only.
     const dir = this.aimCamera
       ? _dir.set(0, 0, -1).applyQuaternion(this.aimCamera.quaternion)
       : this.player.forward(_dir);
+    if (this.lookX || this.lookY) {
+      const yaw = Math.atan2(-dir.x, -dir.z) - this.lookX;
+      const pitch = THREE.MathUtils.clamp(Math.asin(THREE.MathUtils.clamp(dir.y, -1, 1))
+        - this.lookY, -Math.PI / 2 + .015, Math.PI / 2 - .015);
+      dir.set(-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch));
+    }
     const spread = this.currentSpread();
     if (spread > 1e-5) {
       // uniform disc in the aim plane, not a gaussian: the cone edge is a real limit

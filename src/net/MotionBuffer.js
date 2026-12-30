@@ -6,6 +6,7 @@ export class MotionBuffer {
   constructor() {
     this.frames = [];
     this.position = new Vector3();
+    this.velocity = new Vector3();
     this.clear();
   }
 
@@ -13,26 +14,68 @@ export class MotionBuffer {
     this.frames.length = 0;
     this.cursor = this.latest = -1;
     this.jitter = 0;
-    this.delay = .043;
+    this.delay = .038;
+    this.interval = .025;
+    this.lossReserve = 0;
   }
 
-  push(frame, arrival) {
+  push(frame, arrival, path = null) {
     const stamp = frame.stamp;
     if (!Number.isFinite(stamp) || stamp < 0 || stamp > 301 || stamp <= this.latest) return false;
     const gap = stamp - this.latest;
-    if (this.latest < 0 || gap > .25 || stamp - this.cursor > .25) {
-      this.clear();
+    const held = this.frames.at(-1);
+    if (!held) {
+      this.position.fromArray(frame.p);
       this.cursor = stamp;
+    } else if (gap > .25 || stamp - this.cursor > .34 || path) {
+      this.recover(frame, path);
     } else {
       const variation = Math.abs(arrival - this.arrival - gap);
+      // Adapt to sender cadence separately from arrival jitter. A dropped
+      // update can have zero timing variation and still drain the buffer.
+      this.interval += .1 * (Math.min(gap, .034) - this.interval);
+      this.lossReserve = Math.max(this.lossReserve * .94, Math.min(.034, gap - .034));
       this.jitter += .12 * (Math.min(variation, .08) - this.jitter);
-      this.delay = MathUtils.clamp(.038 + 2 * this.jitter, .038, .1);
+      this.delay = MathUtils.clamp(1.5 * this.interval + 2 * this.jitter + this.lossReserve, .025, .1);
     }
     this.latest = stamp;
     this.arrival = arrival;
     this.frames.push(frame);
-    if (this.frames.length > 16) this.frames.shift();
+    if (this.frames.length > 32) this.frames.shift();
     return true;
+  }
+
+  // Retain unplayed segments. A newly validated route starts at the last
+  // received position, which can be around a corner from the displayed one.
+  // Only rebuild the timeline on loss, never on the steady path.
+  recover(frame, path) {
+    const held = this.frames.at(-1);
+    const route = [{ ...held, p: this.position.toArray(), v: undefined }];
+    for (const queued of this.frames) {
+      if (queued.stamp > this.cursor) route.push({ ...queued, v: undefined });
+    }
+    if (path) {
+      for (const corner of path) route.push({ ...held, p: corner.toArray(), v: undefined });
+    }
+    let length = 0;
+    for (let i = 1; i <= route.length; i++) {
+      length += segmentLength(route[i - 1].p, (route[i] ?? frame).p);
+      if (i < route.length) route[i].stamp = length;
+    }
+    const duration = Math.min(.45, frame.stamp - this.cursor, Math.max(.12, length / 13));
+    this.cursor = frame.stamp - duration;
+    this.delay = Math.max(this.delay, .06);
+    route[0].stamp = this.cursor;
+    this.frames.length = 0;
+    this.frames.push(route[0]);
+    let travelled = 0;
+    for (let i = 1; i < route.length; i++) {
+      const point = route[i];
+      if (point.stamp <= travelled + .001 || point.stamp >= length - .001) continue;
+      travelled = point.stamp;
+      point.stamp = this.cursor + duration * travelled / length;
+      this.frames.push(point);
+    }
   }
 
   sample(dt) {
@@ -64,6 +107,13 @@ export class MotionBuffer {
     this.yaw = a.yaw + Math.atan2(Math.sin(turn), Math.cos(turn)) * t;
     this.pitch = MathUtils.lerp(a.pitch, b.pitch, t);
     this.lean = MathUtils.lerp(a.lean, b.lean, t);
+    // Blend communicated velocity for the rig independently of the
+    // playback rate. A held packet must settle instead of running in place.
+    this.hasVelocity = !!(a.v && b.v);
+    if (this.hasVelocity) {
+      if (a === b) this.velocity.set(0,0,0);
+      else this.velocity.fromArray(a.v).lerp(end.fromArray(b.v), t);
+    }
     this.crouch = a.crouch;
     this.sliding = a.sliding === true;
     this.sprinting = a.sprinting === true;
@@ -73,6 +123,10 @@ export class MotionBuffer {
     this.reload = a.reload < 0 || b.reload < 0 ? a.reload : MathUtils.lerp(a.reload, b.reload, t);
     return this;
   }
+}
+
+function segmentLength(a, b) {
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 }
 
 const end = new Vector3();

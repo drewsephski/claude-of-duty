@@ -95,6 +95,7 @@ export class CharacterRig {
     this.strideScale = 0;
     this.lean = 0;
     this.leanSide = 0;
+    this.strafe = 0;
     this.peek = 0;
     this.pumpTime = 1;
     this.pump = 0;
@@ -168,6 +169,10 @@ export class CharacterRig {
     const fx = -Math.sin(this.yaw), fz = -Math.cos(this.yaw);
     const fwdSpeed = vel.x * fx + vel.z * fz;
     const sideSpeed = vel.x * -fz + vel.z * fx;
+    // Lead a lateral cut with the hips. Keep the sights and held weapon
+    // facing the target, with the same articulated pose for host rewind.
+    const lateral = sideSpeed / Math.max(3, planar);
+    this.strafe = damp(this.strafe, lateral * (1 - this.air), 14, dt);
     // A short velocity history in world space isolates starts, braking and
     // cuts without mistaking a turn in place for lateral acceleration.
     this.momentumX = damp(this.momentumX, vel.x, 6, dt);
@@ -264,7 +269,7 @@ export class CharacterRig {
 
     // Shoulders and hips as offsets from their spine joints, twisted.
     const shoulderTwist = this.torsoTwist + .034 * balance;
-    const hipTwist = -this.torsoTwist * .6 - this.turnLag;
+    const hipTwist = -this.torsoTwist * .6 - this.turnLag - .34 * this.strafe;
     const roll = (.012 * Math.sin(cycle - .32) * this.strideScale + .026 * this.turnLag)
       * (1 - .6 * this.aimBlend) - .11 * this.leanSide - .17 * peek;
     _offset(J[RD.SHOULDER_L], _chest, right, fwd, up, -SHOULDER_X, .15 - roll, shoulderTwist);
@@ -292,7 +297,7 @@ export class CharacterRig {
         this.feet[s].anchor.copy(foot);
       }
       // Knees point forward and slightly outward.
-      _poleTmp.copy(fwd).addScaledVector(right, sign * 0.25).normalize();
+      _poleTmp.copy(fwd).addScaledVector(right, sign * (.25 + .13 * crouch) + .39 * this.strafe).normalize();
       solveIK(hip, foot, legLen, shinLen, _poleTmp, knee);
     }
 
@@ -310,10 +315,11 @@ export class CharacterRig {
     // the supporting shoulder. Settle before the AI can fire or reload.
     const lowReady = (1 - smoothstep(aimed, .35, .76)) * (1 - smoothstep(reload, 0, .45));
     const swing = Math.sin(cycle - .44) * this.strideScale * lowReady;
+    const brace = this.fireKick * (.018 + .012 * crouch) + this.landing * .038;
     const pistol = this.weaponId === 'pistol';
     const gunLocal = _gunPos.copy(shoulderMid)
       .addScaledVector(right, THREE.MathUtils.lerp(.13, .062, aimed) - .049 * reload + .023 * swing)
-      .addScaledVector(up, THREE.MathUtils.lerp(-.14, .032, aimed) + .048 * reload)
+      .addScaledVector(up, THREE.MathUtils.lerp(-.14, .032, aimed) + .048 * reload - brace)
       .addScaledVector(fwd, THREE.MathUtils.lerp(.16, pistol ? .39 : .205, aimed) - this.fireKick * .038);
 
     // Weapon orientation: yaw with the body, pitch with the aim, plus a small
@@ -325,7 +331,7 @@ export class CharacterRig {
     this._aimDir.copy(_aimDir);
 
     const gunRight = _gunRight.crossVectors(_aimDir, up).normalize();
-    gunRight.applyAxisAngle(_aimDir, reload * .67 + lowReady * .19 + .23 * this.sprint + .25 * this.slide + swing * .068);
+    gunRight.applyAxisAngle(_aimDir, reload * .67 + lowReady * .19 - .065 * this.strafe + .09 * peek + .23 * this.sprint + .25 * this.slide + swing * .068);
     const gunUp = _gunUp.crossVectors(gunRight, _aimDir).normalize();
 
     // Hand anchors in weapon space (matching the viewmodel's grip landmarks).

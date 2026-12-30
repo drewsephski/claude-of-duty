@@ -49,6 +49,10 @@ export class RenderGraph {
     this.renderHeight = 1;
     this.renderScale = quality.renderScale;
     this.discardDepth = [renderer.getContext().DEPTH_ATTACHMENT];
+    this.msaa = false;
+    this.timers = null;
+    this.streetLighting = 'cpu';
+    this.presentation = null;
     this.frameIndex = 0;
     this.debugView = 0;
     // three resets renderer.info on every render() call, so the graph keeps its
@@ -263,8 +267,17 @@ export class RenderGraph {
     // colour bandwidth while preserving highlights for bloom and exposure.
     const compact = this.quality.forward && !this.quality.taa
       && this.renderer.extensions.has('EXT_color_buffer_float');
+    // Native samples colour only. A transient depth renderbuffer avoids
+    // allocating a full-size sampled depth texture and resolving MSAA depth.
+    let samples = 0;
+    if (this.msaa && this.forward) {
+      const gl = this.renderer.getContext();
+      const formats = [compact ? gl.R11F_G11F_B10F : gl.RGBA16F, gl.DEPTH_COMPONENT24];
+      if (formats.every(f => gl.getInternalformatParameter(gl.RENDERBUFFER, f, gl.SAMPLES).includes(4))) samples = 4;
+    }
     this.hdrTarget = new THREE.WebGLRenderTarget(rw, rh, {
-      ...hdrOpts, depthBuffer: true, depthTexture: this.depthTexture,
+      ...hdrOpts, depthBuffer: true, samples,
+      depthTexture: this.forward ? null : this.depthTexture, resolveDepthBuffer: !this.forward,
       ...(compact ? { format: THREE.RGBFormat, type: THREE.UnsignedInt101111Type } : {})
     });
     this.taaTarget = new THREE.WebGLRenderTarget(rw, rh, hdrOpts);
@@ -409,7 +422,8 @@ export class RenderGraph {
     for (let i = 0; i < n; i++) {
       const l = lights[i];
       u.uPointLights.value[i].set(l.position.x, l.position.y, l.position.z, l.radius);
-      u.uPointColors.value[i].set(l.color.x * l.intensity, l.color.y * l.intensity, l.color.z * l.intensity, 0);
+      const intensity = l.currentIntensity ?? l.intensity;
+      u.uPointColors.value[i].set(l.color.x * intensity, l.color.y * intensity, l.color.z * intensity, 0);
     }
     u.uPointLightCount.value = n;
   }
@@ -462,30 +476,41 @@ export class RenderGraph {
     else this.jitter.set(0, 0, 0, 0);
 
     // ---------------------------------------------------------------- clouds
+    const timers = this.timers;
+    timers?.start(this.frameIndex);
     this.sky.renderClouds(camera);
+    timers?.pass('shadows');
 
     // --------------------------------------------------------------- shadows
     this.shadows.update(camera, this.sky.sunDirection);
     this.shadows.render(scenes.world, this.sky.sunDirection);
+    timers?.pass('geometry');
     const sceneTarget = forward ? this.hdrTarget : this.gbuffer;
     renderer.setRenderTarget(sceneTarget);
     renderer.setClearColor(0x000000, 0);
     renderer.autoClear = false;
     renderer.clear(true, true, false);
     renderer.render(scenes.world, camera);
+    timers?.pass('sky');
     // Draw the sky at the far plane so opaque geometry rejects covered pixels.
     this.sky.renderSky(camera, this.prevViewProjection, sceneTarget);
 
     // Native has lit colour already. Test smoke and tracers against the
     // street before clearing depth for the narrower weapon camera.
+    if (forward) timers?.pass('transparency');
     const hasEffects = scenes.transparent?.children.length > 0;
     if (forward && hasEffects) renderer.render(scenes.transparent, camera);
+    timers?.pass('weapon');
     if (scenes.viewmodel && scenes.viewmodel.visible) {
       renderer.clearDepth();
       renderer.render(scenes.viewmodel, viewmodelCamera);
     }
     renderer.autoClear = true;
-    if (!forward) this._combineLighting(camera, q);
+    if (!forward) {
+      timers?.pass('lighting');
+      this._combineLighting(camera, q);
+      timers?.pass('transparency');
+    }
 
     // ----------------------------------------- forward transparents + effects
     if (!forward && hasEffects) {
@@ -502,6 +527,7 @@ export class RenderGraph {
       renderer.autoClear = true;
     }
 
+    timers?.pass('post');
     if (forward) {
       // No subsequent native pass samples depth. Tile GPUs can drop it
       // instead of storing a full physical-resolution attachment.
@@ -594,6 +620,7 @@ export class RenderGraph {
     const exposureTex = dst.texture;
 
     // ----------------------------------------------------------------- bloom
+    timers?.pass('bloom');
     if (q.bloom) {
       const bp = this.bloomPrefilterPass.uniforms;
       bp.uColor.value = colorTex;
@@ -618,6 +645,7 @@ export class RenderGraph {
     }
 
     // ------------------------------------------------------------- composite
+    timers?.pass('composite');
     const cp = this.compositePass.uniforms;
     cp.uEdgeFilter.value = !!q.forward;
     cp.uColor.value = colorTex;
@@ -650,6 +678,14 @@ export class RenderGraph {
       this.compositePass.render(renderer, null);
     }
 
+    timers?.pass(null);
+    if (this.presentation) {
+      try {
+        this.presentation.render(forward, timers);
+      } catch (error) {
+        this.disablePresentation(error);
+      }
+    }
     this.stats.drawCalls = renderer.info.render.calls;
     this.stats.triangles = renderer.info.render.triangles;
 
@@ -705,7 +741,17 @@ export class RenderGraph {
     this.combinePass.render(renderer, this.hdrTarget);
   }
 
+  disablePresentation(reason) {
+    if (!this.presentation) return;
+    const output = this.presentation;
+    this.presentation = null;
+    output.dispose();
+    if (reason) console.warn('Using WebGL2 output.', reason);
+  }
+
   dispose() {
+    this.timers?.dispose();
+    this.disablePresentation();
     this._disposeTargets();
     this.shadows.dispose();
     this.sky.dispose();

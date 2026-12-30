@@ -130,7 +130,9 @@ export class Combat {
     let hitSomething = false;
 
     for (let bounce = 0; bounce <= MAX_BOUNCES; bounce++) {
-      const charHit = this.previewOnly ? null : this._raycastCharacters(origin, dir, maxRange - travelled, shot.owner, shot.history, struck);
+      // null means a duel shot had no matching presented pose. Offline
+      // bullets omit history and continue to use the live simulation.
+      const charHit = this.previewOnly || shot.history === null ? null : this._raycastCharacters(origin, dir, maxRange - travelled, shot.owner, shot.history, struck);
       const worldHit = this.bvh.raycast(origin, dir, maxRange - travelled, this.hit);
 
       const charT = charHit ? charHit.t : Infinity;
@@ -824,15 +826,6 @@ export class Combat {
       batch.setTransform(b.userData.slot, b.position, b.quaternion, b.userData.scale);
     }
     batch.flush();
-  }
-
-  activeLights() {
-    const out = [];
-    for (const l of this.lights) {
-      out.push({ position: l.position, color: l.color, intensity: l.currentIntensity ?? l.intensity, radius: l.radius });
-      if (out.length >= 8) break;
-    }
-    return out;
   }
 
   clear() {

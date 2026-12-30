@@ -36,7 +36,8 @@ html, body {
 }
 
 #app { position: fixed; inset: 0; }
-#scene { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#gpu-scene { pointer-events: none; }
+#scene, #gpu-scene { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 
 #ui-root {
   position: absolute;
@@ -83,6 +84,8 @@ html, body {
   display: inline-block; padding: 4px 10px; margin-top: 8px;
   background: #081016bc; font:  bold 10px var(--mono); letter-spacing: .12em;
 }
+#radar span[title] { font-variant-numeric: tabular-nums; letter-spacing: .025em; white-space: nowrap; }
+#radar span.unstable { color: #ffc28b; background: #2d1d12ed; }
 #radar.active canvas { border-color: #98fff0; }
 #radar.active span { color: #98fff0; }
 #hud:has(#scope:not([hidden])) #radar { opacity: .52; }
@@ -656,6 +659,7 @@ html, body {
 }
 
 /* --- fatal stop screen */
+#fatal button { pointer-events: auto; padding: 12px 24px; cursor: pointer; }
 #fatal {
   position: absolute; inset: 0; z-index: 60;
   display: flex; flex-direction: column;

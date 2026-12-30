@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CharacterRig } from '../game/CharacterRig.js';
 import { createHitboxes, poseHitboxes } from '../game/Character.js';
+import { movementPath, validOrigin } from './DuelValidation.js';
 import { MotionBuffer } from './MotionBuffer.js';
 import { HitHistory } from './HitHistory.js';
 import { SURFACE_NAMES } from '../physics/BVH.js';
@@ -25,6 +26,8 @@ export class OnlineDuel {
     this.host = room.host;
     this.rival = game.director.createCharacter('B', 1);
     this.motion = new MotionBuffer();
+    this.poses = [];
+    this.nextPosition = new THREE.Vector3();
     if (this.host) {
       // Simulate the body seen by the guest without a second mesh or draw.
       this.body = new CharacterRig((x, z) => game.world.groundAt(x, z));
@@ -34,6 +37,7 @@ export class OnlineDuel {
     }
     this.position = new THREE.Vector3();
     this.eye = new THREE.Vector3();
+    this.shotOrigin = new THREE.Vector3();
     this.muzzle = new THREE.Vector3();
     this.barrel = new THREE.Vector3();
     this.direction = new THREE.Vector3();
@@ -50,7 +54,6 @@ export class OnlineDuel {
     this.protection.hidden = true;
     this.protection.textContent = 'Spawn protection · Ends on attack';
     game.hud.el.append(this.status, this.protection);
-    game.weapon.aimCamera = game.camera;
     game.combat.previewOnly = !this.host;
     this.rival.onDamaged = (amount, info) => {
       this.remoteRegen = game.player.regenDelay;
@@ -76,8 +79,12 @@ export class OnlineDuel {
     this.position.copy(point);
     this.remoteProtected = 1.25;
     this.remoteRegen = 0;
-    this.nextShot = this.nextPellet = 0;
+    this.nextShot = this.nextPellet = this.shotNumber = 0;
+    this.nextPose = 0;
     this.motion.clear();
+    this.poses.length = 0;
+    this.poseStart = this.game.match.elapsed;
+    this.poseArrival = performance.now() / 1000;
     this.previousCursor = this.seen = -1;
     this.presented = null;
     this.airTime = 0;
@@ -96,6 +103,7 @@ export class OnlineDuel {
       if (!this.loadout) {
         this.loadout = ARSENAL.find(w => w.id === this.room.remoteGun) ?? ARSENAL[0];
         this.rival.equip(this.loadout.id);
+        this.game.stageCharacters([this.rival]);
       }
       text = 'First to 7   ·   ' + Math.ceil(this.countdown);
       if (!this.status.dataset.loadout) {
@@ -154,7 +162,8 @@ export class OnlineDuel {
     const { player, match, weapon } = this.game;
     if (!player.alive || this.nextPose > 0 || !match.elapsed || this.remotePaused) return;
     // Coalesce catch-up ticks into one current snapshot per rendered frame.
-    this.nextPose = Math.max(0, this.nextPose + 1 / 40);
+    const fast = this.room.binaryMotion && this.room.motion?.readyState === 'open';
+    this.nextPose = Math.max(0, this.nextPose + 1 / (fast ? 60 : 40));
     this.room.sendPose({
       type: 'pose', life: this.localLife, stamp: match.elapsed, p: player.position.toArray(),
       v: player.velocity.toArray(), sliding: player.sliding, sprinting: player.sprinting,
@@ -200,18 +209,29 @@ export class OnlineDuel {
   receiveShot(data) {
     const { rival, game } = this;
     const gun = this.loadout;
+    if (!Number.isSafeInteger(data.shot) || data.shot <= 0) return;
     if (!gun || data.gun !== gun.id || !Number.isFinite(data.stamp) || data.stamp < 0 || data.stamp > 301 ||
         !Number.isInteger(data.pellet) || data.pellet < 0 || data.pellet >= gun.pellets ||
         !vector(data.d, 1.01) || !inArena(data.p)) return;
+    // Reject replays and impossible clock jumps in the shooter's clock.
+    // Movement can arrive before or after a reliable shot on a different stream.
+    if (this.motion.latest >= 0 && Math.abs(data.stamp - this.motion.latest) > .75) return;
+    if (!Number.isFinite(data.seen) || (data.seen < 0 && data.seen !== -1)) return;
+    if (this.host && data.seen > game.match.elapsed) return;
     const origin = this.eye.fromArray(data.p);
     const direction = this.direction.fromArray(data.d);
-    if (origin.distanceToSquared(this.position) > 10 || direction.lengthSq() < .98 || direction.lengthSq() > 1.02) return;
+    if (direction.lengthSq() < .98 || direction.lengthSq() > 1.02) return;
     if (!data.pellet) {
       // Validate against firing time so bunched arrivals don't eat rounds.
-      if (data.stamp < this.nextShot) { this.nextPellet = 0; return; }
+      if (data.shot <= this.shotNumber ||
+          !validOrigin(origin, data.stamp, this.poses, this.position, game.world.bvh)) return;
+      if (data.stamp < this.nextShot - 1e-6) { this.nextPellet = 0; return; }
       this.nextPellet = 1;
       this.nextShot = data.stamp + 60 / gun.rpm - 1 / 120;
       this.shotStamp = data.stamp;
+      this.shotSeen = data.seen;
+      this.shotSeenLife = data.seenLife;
+      this.shotOrigin.copy(origin);
       this.shotNumber = data.shot;
       this.endRemoteProtection();
       this.gun = gun;
@@ -221,11 +241,19 @@ export class OnlineDuel {
       game.audio.playGunshot(origin, { firstPerson: false });
       rival.rig.addRecoil(gun.recoil);
     } else {
-      if (this.gun !== gun || this.shotStamp !== data.stamp || this.nextPellet !== data.pellet) return;
+      if (this.gun !== gun || this.shotNumber !== data.shot || this.shotStamp !== data.stamp ||
+          this.nextPellet !== data.pellet || data.seen !== this.shotSeen ||
+          data.seenLife !== this.shotSeenLife || !origin.equals(this.shotOrigin)) return;
       this.nextPellet++;
     }
-    if (this.host && data.seenLife !== this.localLife) return;
+    // An attack always drops spawn protection, including one fired before
+    // the first pose arrives. Never apply that shot to an unseen new life.
+    // A frozen image outside the retained history cannot support a hit.
+    // Keep the reliable shot effects, but never trace against another pose.
+    if (this.host && (data.seenLife !== this.localLife || data.seen < 0 ||
+        game.match.elapsed - data.seen > .21)) return;
     const history = this.history?.at(data.seen, game.match.elapsed, this.localLife, this.room.ping);
+    if (this.host && !history) return;
     game.combat.fireBullet({ origin, direction, owner: rival, muzzle: this.muzzle, history,
       damage: gun.damage, spec: gun, firstPerson: false });
   }
@@ -258,7 +286,17 @@ export class OnlineDuel {
         Number.isFinite(data.lean) && Math.abs(data.lean) <= 1 &&
         Number.isInteger(data.surface) && data.surface >= 0 && data.surface < SURFACE_NAMES.length &&
         typeof data.crouch === 'boolean' && typeof data.aiming === 'boolean' && typeof data.grounded === 'boolean') {
-      if (!this.motion.push(data, game.match.elapsed)) return;
+      const arrival = performance.now() / 1000;
+      const latest = this.motion.latest;
+      if (!Number.isFinite(data.stamp) || data.stamp <= latest || data.stamp < 0 || data.stamp > 301) return;
+      const gap = latest < 0 ? Math.max(.12, game.match.elapsed - this.poseStart) : data.stamp - latest;
+      if (latest >= 0 && gap > arrival - this.poseArrival + .45) return;
+      const next = this.nextPosition.fromArray(data.p);
+      const path = movementPath(game.world, this.position, next, gap);
+      if (path === false || !this.motion.push(data, arrival, path)) return;
+      this.poseArrival = arrival;
+      if (this.poses.length === 24) this.poses.shift();
+      this.poses.push(data);
       this.position.fromArray(data.p);
       if (!this.host && Number.isFinite(data.time) && data.time > 0 && data.time <= 300) {
         const estimate = Math.max(0, data.time - Math.min(.2, (this.room.ping ?? 0) / 2000));
@@ -315,6 +353,7 @@ export class OnlineDuel {
     this.before.copy(rival.position);
     rival.position.copy(pose.position);
     rival.velocity.subVectors(rival.position, this.before).multiplyScalar(1 / dt).clampLength(0, 10);
+    if (pose.hasVelocity) rival.velocity.lerp(pose.velocity, .72).clampLength(0, 10);
     rival.update(dt, {
       yaw: pose.yaw, pitch: pose.pitch, peek: pose.lean,
       grounded: pose.grounded, sliding: pose.sliding, sprinting: pose.sprinting,
@@ -347,7 +386,6 @@ export class OnlineDuel {
 
   dispose(rematch = false) {
     this.game.combat.previewOnly = false;
-    this.game.weapon.aimCamera = null;
     this.status.remove();
     this.protection.remove();
     if (!rematch) this.room.close();

@@ -145,7 +145,14 @@ export class Player {
 
   spawn(point) {
     this.deathAge = 0;
-    this.wantsAds = this.sprinting = false;
+    this.wantsAds = this.wantsFire = this.sprinting = false;
+    this.timeSinceFire = 99;
+    this.pitchKick.set(0);
+    this.yawKick.set(0);
+    this.rollKick.set(0);
+    this.landDip.set(0);
+    this.leanSpring.set(0);
+    this.bobAmount.set(0, 0, 0);
     this.adsBlend = 0;
     this.eye.copy(point).y += this.eyeHeight;
     this.controller.position.copy(point);
@@ -167,10 +174,14 @@ export class Player {
     this.controller.setHeight(this.controller.standHeight);
   }
 
+  get lookScale() {
+    return 1 - this.adsBlend * (1 - Settings.data.adsMultiplier / this.opticZoom);
+  }
+
   /** Mouse look is applied every frame, not on the fixed step. */
   look(dx, dy) {
     if (!this.alive) return;
-    const scale = 1 - this.adsBlend * (1 - Settings.data.adsMultiplier / this.opticZoom);
+    const scale = this.lookScale;
     this.yaw -= dx * scale;
     this.pitch -= dy * scale;
     const limit = Math.PI * 0.5 - 0.015;
@@ -279,7 +290,7 @@ export class Player {
     // ---- sprint / ads
     const movingForward = fwd > 0.1 && Math.abs(strafe) < 0.9;
     this.sprinting = input.action('sprint') && movingForward && !this.crouched
-      && this.airborneFor < COYOTE_TIME && !this.wantsAds && this.timeSinceFire > 0.16;
+      && this.airborneFor < COYOTE_TIME && !this.wantsAds && !this.wantsFire && this.timeSinceFire > 0.16;
     const adsTarget = this.wantsAds && !this.sprinting ? 1 : 0;
     this.adsBlend = damp(this.adsBlend, adsTarget, adsTarget > 0.5 ? 17 * 0.19 / this.adsTime : 14, dt);
 
@@ -502,7 +513,7 @@ export class Player {
     }
 
     const settled = 1 - THREE.MathUtils.clamp(this.airborneFor / COYOTE_TIME, 0, 1);
-    const bobScale = this.bobStrength * settled * (1 - this.adsBlend * 0.78) * Settings.data.cameraShake;
+    const bobScale = this.bobStrength * settled * (1 - this.adsBlend * 0.78) * Settings.cameraShake;
     // A smooth figure-eight: lateral at stride rate, vertical at twice that.
     // abs(sin) is the obvious way to get two dips per stride and it is wrong —
     // it has a corner at every zero, so the head changes vertical direction

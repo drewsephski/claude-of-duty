@@ -14,13 +14,21 @@ const steel = { layer: LAYER.METAL_RUST, wear: .85, tint: [.52, .51, .45] };
 const stripe = { layer: LAYER.METAL_PAINTED, wear: .9, tint: [1.85, .49, .11] };
 const shutter = { layer: LAYER.METAL_PAINTED, tint: [.41, .52, .56], collide: true };
 
-function encloseMarket(b) {
+function encloseMarket(b, barriers) {
+  // Derive the four occlusion rectangles from the actual solid shutters.
+  function gate(x, y, z, width, height, depth) {
+    b.addBox(x, y, z, width, height, depth, shutter);
+    barriers.push({
+      x0: x - width / 2, x1: x + width / 2, z0: z - depth / 2, z1: z + depth / 2,
+      floor: y - height / 2 + .05, height: y + height / 2
+    });
+  }
   const rng = new SeededRandom(71);
   for (const side of [-1, 1]) {
     // Cap the gaps between buildings and close the two ends of the lane.
-    b.addBox(side * 10.3, 1.6, center, .56, 3.6, south - north, shutter);
+    gate(side * 10.3, 1.6, center, .56, 3.6, south - north);
     const z = side > 0 ? south : north;
-    b.addBox(0, 1.65, z, 21, 3.7, .28, shutter);
+    gate(0, 1.65, z, 21, 3.7, .28);
     for (let x = -10; x <= 10; x += .25) {
       const post = x % 5 === 0;
       b.addBox(x, 1.65, z - side * .14, post ? .16 : .048, 3.7, post ? .28 : .06, steel);
@@ -38,7 +46,10 @@ function encloseMarket(b) {
 }
 
 export function buildDuel(world) {
-  const overlay = buildOverlay(world, 'duel', encloseMarket);
+  const barriers = [];
+  const overlay = buildOverlay(world, 'duel', b => encloseMarket(b, barriers));
+  // Populate depth from the enclosure before shading streets behind it.
+  overlay.mesh.renderOrder = -1;
   const nav = new NavGrid(overlay.bvh, { min: { x: -10, z: north }, max: { x: 10, z: south } }, {
     playBounds: { x0: -8.9, x1: 8.9, z0: north + 1.3, z1: south - 1.3 }
   }).bake();
@@ -70,5 +81,5 @@ export function buildDuel(world) {
     }
     return best;
   }
-  return { ...overlay, nav, spawn, center };
+  return { ...overlay, nav, spawn, center, barriers };
 }

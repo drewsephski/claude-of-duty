@@ -145,10 +145,27 @@ void main(){
     rough = mix(.52 - scuff * .18, .82, panel);
     metal = .035 + .23 * scuff;
   }
+  if (vLayer == 50. || vLayer == 51. || vLayer == 52.) {
+    // Cloth packs soften highlights. The canteen and torch expose harder
+    // edges, with roughness variance taken from their scanned normal maps.
+    float ridge = smoothstep(.04, .29, length(nrm.xy - .5));
+    rough = vLayer == 50. ? max(.68, rough) : mix(rough, .34, ridge * .72);
+  }
   if (vLayer == 17.) {
-    float camoMask = fbm(clothUV * vec2(13., 22.), 4, .57);
-    albedo *= mix(vec3(.46,.52,.41),vec3(1.52,1.32,1.03),smoothstep(.40,.44,camoMask));
-    albedo *= 1. - .45 * smoothstep(.59,.61,camoMask);
+    // Filter subpixel pattern edges and converge to the cloth's mean
+    // colour at distance. Keep the mip-filtered weave and silhouette.
+    vec2 pattern = clothUV * vec2(13., 22.);
+    float footprint = max(length(dFdx(pattern)), length(dFdy(pattern)));
+    float detail = 1. - smoothstep(.24, .92, footprint);
+    vec3 dye = vec3(.98, .94, .76);
+    if (detail > 0.) {
+      float mask = fbm(pattern, 4, .57);
+      float w = .02 + min(.16, footprint * .32);
+      vec3 printColor = mix(vec3(.46,.52,.41),vec3(1.52,1.32,1.03),smoothstep(.42-w,.42+w,mask));
+      printColor *= 1. - .45 * smoothstep(.60-w,.60+w,mask);
+      dye = mix(dye, printColor, detail);
+    }
+    albedo *= dye;
   }
   if (vBone == int(uWound.w)) {
     float d = distance(vLocal, uWound.xyz) + .065 * (vnoise(clothUV * 86.) - .5);
@@ -159,9 +176,11 @@ void main(){
 
   vec3 mapN = nrm.xyz * 2.0 - 1.0;
   mapN.xy *= uDetailStrength * mix(1.0, 0.3, clamp(viewDist / 34.0, 0.0, 1.0));
-  vec3 N = perturbNormal(normalize(vNormal), vUv, normalize(mapN));
+  vec3 N = perturbNormal(normalize(vNormal), vUv, mapN);
 
-  float viewDepth = -(viewMatrix * vec4(vWorldPos, 1.0)).z;
+  vec3 dx = dFdx(N), dy = dFdy(N);
+  rough = sqrt(min(1., rough*rough + min(.08, .18*(dot(dx,dx)+dot(dy,dy)))));
+  float viewDepth = 1. / gl_FragCoord.w;
   SurfaceOut s = shadeSurface(vWorldPos, N, V, albedo, rough, metal, orm.r, viewDepth, 1.0, 0.0);
 
   vec3 direct = s.direct;
@@ -174,7 +193,8 @@ void main(){
   if (vLayer == 25. || vLayer == 17.) {
     float nap = pow(max(0., 1. - abs(dot(N, V))), 4.) * orm.r * rough;
     vec3 rim = shIrradiance(normalize(N + vec3(0.,.65,0.)));
-    ambient += nap * (.061 + albedo * .35) * rim;
+    float skyAccess = 1. - .55 * clamp(uLocalProbe.x, 0., 1.);
+    ambient += nap * (.075 + albedo * .35) * rim * skyAccess;
   }
   if (vLayer == 14. && vWear < .05) {
     // The wraparound lenses reflect a thin horizon beneath the sky.
@@ -183,14 +203,16 @@ void main(){
     vec3 coat = mix(vec3(.009,.012,.013), vec3(.038,.092,.11), horizon);
     float rim = pow(1. - clamp(dot(V,normalize(vNormal)), 0., 1.), 3.);
     ambient = coat * (1. + 2. * rim) * (0.1 + shIrradiance(vec3(0.,1.,0.)));
+    float enclosure = clamp(uLocalProbe.x + dot(reflected.xz, uLocalProbe.yz), 0., 1.);
+    ambient *= 1. - .6 * enclosure;
     direct *= .18;
   }
   // brief bright wash when a round lands, so hits read even in shadow
   direct += albedo * uHitFlash * vec3(2.8, 0.55, 0.3);
 
-  float fogAmount = 1.0 - exp(-viewDist * uFogDensity);
-  direct = mix(direct, vec3(0.0), fogAmount);
-  ambient = mix(ambient, uFogColor, fogAmount);
+  vec4 haze = aerialPerspective(viewDist, -V);
+  direct *= 1. - haze.a;
+  ambient = mix(ambient, haze.rgb, haze.a);
 
   if (uForward) {
     outDirect = vec4(direct + ambient, 0.);

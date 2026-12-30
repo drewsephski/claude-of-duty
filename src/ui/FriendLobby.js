@@ -95,8 +95,8 @@ export class FriendLobby {
       status('creating');
       q('.status').textContent = message;
       ready.disabled = false;
-      ready.textContent = 'Close';
-      ready.onclick = close;
+      ready.textContent = 'Create new room';
+      ready.onclick = () => connect(null);
       if (!panel.open) panel.showModal();
     };
     const connect = id => {

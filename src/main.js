@@ -36,6 +36,7 @@ game.boot().then(() => {
   // ?auto=1 drops straight into a match, which is how the tests run.
   if (new URLSearchParams(location.search).get('auto') === '1') game.startMatch();
 }).catch((err) => {
+  if (game.contextLost) return;
   console.error(err);
   uiRoot.innerHTML = '';
   showFatalOverlay(uiRoot, 'Failed to start', err.message,

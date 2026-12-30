@@ -1,3 +1,5 @@
+import { PassTimers } from '../render/gpu/Timers.js';
+import { setupWebGPU } from '../render/gpu/WebGPU.js';
 import { OnlineDuel } from '../net/OnlineDuel.js';
 import { FriendLobby } from '../ui/FriendLobby.js';
 import { DUEL, STREET, TOWERS, skillRange } from './Modes.js';
@@ -136,7 +138,8 @@ export class Game {
     this._resizePending = true;
     this._dynScale = Settings.preset.renderScale;
     this._dynCooldown = 0;
-    this._frameTimes = [];
+    this._frameTimes = new Float64Array(60);
+    this._sampleIndex = this._sampleCount = this._sampleSum = 0;
     this._pendingHits = [];
   }
 
@@ -194,8 +197,12 @@ export class Game {
 
     await loading.step(0.16, 'Building render graph');
     this.graph = new RenderGraph(this.renderer, this.quality);
-    this.graph.resize(this.canvas.width, this.canvas.height, true);
+    if (qp.has('gpuTimers')) this.graph.timers = new PassTimers(
+      this.renderer.getContext(), qp.get('gpuTimers') === 'isolated'
+    );
+    this.graph.msaa = qp.get('msaa') === '4';
     this.graph.debugView = parseInt(qp.get('debug') ?? '0', 10) || 0;
+    this.graph.resize(this.canvas.width, this.canvas.height, true);
 
     await loading.step(0.22, 'Baking sky and irradiance');
     // The 'day' preset is the high midday sun the district was tuned for. At
@@ -212,6 +219,8 @@ export class Game {
     this.factory.setForward(this.graph.forward);
     this.world = new World(this.factory).build(WORLD_SEED);
 
+    const lighting = setupWebGPU(this.graph, this.world, qp.get('renderer'));
+
     await loading.step(0.50, 'Baking navigation');
     this.streetNav = this.nav = new NavGrid(this.world.bvh, this.world.bounds, {
       buildings: this.world.buildings, playBounds: this.world.playBounds
@@ -223,6 +232,7 @@ export class Game {
       (f) => loading.tick(0.62 + f * 0.10, `Painting surfaces ${Math.round(f * 100)}%`)
     );
 
+    await lighting;
     await loading.step(0.74, 'Arming systems');
     // Sized for the heaviest preset; the live cap follows the quality setting.
     this.rigid = new RigidWorld(this.world.bvh, 260);
@@ -277,6 +287,10 @@ export class Game {
     this.hud = new HUD(this.uiRoot, this.nav);
     this.menu = new Menu(this.uiRoot, { albedo: this.materialLibrary.albedo, audio: this.audio, renderer: this.renderer });
 
+    this.scenes = {
+      world: this.world.scene, transparent: this.combat.transparentScene,
+      viewmodel: this.viewModel.root, viewmodelTransparent: this.viewModel.transparent
+    };
     this._wireCallbacks();
 
     // Cameras: the world camera and a narrower one for the viewmodel, so the
@@ -286,12 +300,13 @@ export class Game {
     this._applyResize();
 
     await loading.step(0.94, 'Compiling shaders');
-    this._warmup();
+    await this._warmup();
 
     await loading.step(1.0, 'Ready');
     loading.done();
     this.bootTimings = loading.timings;
 
+    if (this.contextLost) throw new Error('Graphics context lost while loading');
     this.state = 'menu';
     this.menu.showStart();
     this.friends = new FriendLobby(this);
@@ -307,19 +322,38 @@ export class Game {
   _bindContextLoss() {
     this.canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
+      if (this.contextLost) return;
       this.contextLost = true;
       this.loop?.stop();
       if (this.input) {
         this.input.enabled = false;
         this.input.releaseLock();
       }
-      showFatalOverlay(this.uiRoot, 'Graphics context lost',
+      this.state = 'stopped';
+      this.online?.dispose();
+      this.friends?.room?.close();
+      this.graph?.presentation?.dispose();
+      for (const dialog of this.uiRoot.querySelectorAll('dialog[open]')) dialog.close();
+      const overlay = showFatalOverlay(this.uiRoot, 'Graphics context lost',
         'The graphics driver reset. Reload the page to start a new match.');
+      const reload = document.createElement('button');
+      reload.textContent = 'Reload game';
+      reload.onclick = () => location.reload();
+      overlay.appendChild(reload);
+      reload.focus();
     });
     // Chrome keeps a context alive until the page is collected, and it caps how
     // many can exist at once. Releasing on pagehide means a player who reloads
     // a few times does not run the tab out of contexts.
-    window.addEventListener('pagehide', () => {
+    window.addEventListener('pageshow', () => { this._resizePending = true; });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && this.state === 'playing') this.pause();
+    });
+    window.addEventListener('pagehide', (e) => {
+      if (e.persisted) {
+        if (this.state === 'playing') this.pause();
+        return;
+      }
       try { this.renderer?.dispose(); } catch { /* already gone */ }
       try { this.renderer?.forceContextLoss(); } catch { /* already gone */ }
     });
@@ -342,23 +376,34 @@ export class Game {
    * Force every shader variant through the compiler before the first frame,
    * so the opening seconds are not a slideshow of pipeline stalls.
    */
-  _warmup() {
+  async _warmup() {
     const cam = this.camera.clone();
     cam.position.copy(this.world.spawns.A[0] ?? new THREE.Vector3(0, 2, 0));
     cam.position.y += 1.6;
     cam.updateMatrixWorld();
+    // The canopy depth material is swapped in only during a shadow pass.
+    // A world compile misses it and the first turn toward a tree can stall.
+    const leaves = this.world.meshes.find(mesh => mesh.name === 'foliage');
+    const canopy = leaves && new THREE.Mesh(leaves.geometry, this.world.canopyShadow);
+    const compiled = canopy && this.renderer.compileAsync(canopy, cam);
     this.renderer.compile(this.world.scene, cam);
     this.renderer.compile(this.combat.scene, cam);
     this.renderer.compile(this.combat.transparentScene, cam);
     this.renderer.compile(this.viewModel.root, cam);
+    this.renderer.compile(this.viewModel.transparent, cam);
+    this._stageGeometry(this.viewModel.warmGeometry());
     const district = [...this.world.meshes, ...this.world.shadowHulls];
     this._stageGeometry(district.map(mesh => mesh.geometry));
+    if (canopy) {
+      await compiled;
+      this._stageGeometry([canopy.geometry], this.world.canopyShadow);
+    }
   }
 
   // Compiling a material doesn't upload buffers outside the frustum.
   // Stage a triangle from every cell and each operator LOD before gameplay.
   // Three binds the complete buffers even for a limited draw range.
-  _stageGeometry(geometries) {
+  _stageGeometry(geometries, material = this.graph.shadows.material) {
     const renderer = this.renderer;
     const { shadows } = this.graph;
     const group = new THREE.Group();
@@ -367,7 +412,7 @@ export class Game {
     try {
       for (const geometry of geometries) {
         geometry.setDrawRange(0, 3);
-        const mesh = new THREE.Mesh(geometry, shadows.material);
+        const mesh = new THREE.Mesh(geometry, material);
         mesh.frustumCulled = false;
         group.add(mesh);
       }
@@ -378,6 +423,19 @@ export class Game {
       geometries.forEach((geometry, i) => geometry.setDrawRange(ranges[i].start, ranges[i].count));
       renderer.setRenderTarget(previous);
     }
+  }
+
+  // Character variants share a shader but have distinct LOD buffers.
+  // The opponent's weapon is known only after the online ready handshake.
+  stageCharacters(characters) {
+    const models = new Set();
+    for (const character of characters) {
+      this.renderer.compile(character.mesh, this.camera);
+      models.add(character.models);
+    }
+    if (models.size) this._stageGeometry(
+      [...models].flatMap(({ near, far }) => [near, far]), characters[0].shadowMaterial
+    );
   }
 
   _wireCallbacks() {
@@ -451,7 +509,9 @@ export class Game {
     this.menu.onSettingChanged = (key) => this._applySettings(key);
     // Saved settings from a previous session have to reach the renderer once
     // before the first frame, not only when the player opens the menu.
-    this._applySettings('*');
+    // Both the graph and combat were constructed from this preset. Reapplying
+    // it would resize all targets and bake sky irradiance a second time.
+    this._applySettings('initial');
 
     // ---- input
     // Losing the mouse always stops the match. Without this the game stays in
@@ -521,9 +581,18 @@ export class Game {
       this.online = new OnlineDuel(this, room);
       if (this.graph.sky.timeOfDay !== 'day') this._applySettings('timeOfDay');
     } else this.director.spawnTeam('B', mode.rivals, skillRange(mode, Settings.data.difficulty));
-    const variants = new Set(this.director.characters.map(c => c.models));
-    this._stageGeometry([...variants].flatMap(({ near, far }) => [near, far]));
+    this.stageCharacters(this.director.characters);
+    this.hud.markers.reserve(this.director.characters.length);
     for (const c of this.director.characters) {
+      if (this.graph.timers) {
+        // The same mesh casts shadows. Only mark the eye camera's draws.
+        c.mesh.onBeforeRender = (_, scene, camera) => {
+          if (camera === this.camera) this.graph.timers.pass('characters');
+        };
+        c.mesh.onAfterRender = (_, scene, camera) => {
+          if (camera === this.camera) this.graph.timers.pass('geometry');
+        };
+      }
       const idx = this.match.players.size;
       const name = room ? 'FRIEND' : Match.callsign(c.team, idx);
       c.name = name;
@@ -550,6 +619,7 @@ export class Game {
   pause() {
     if (this.state !== 'playing') return;
     this.state = 'paused';
+    this.weapon.clearTrigger();
     this.online?.room.send({ type: 'pause', paused: true });
     this.menu.hideBoard();
     this.menu.showPause();
@@ -692,6 +762,7 @@ export class Game {
     this.playerTarget.sync();
     this.input.resetAim();
     this.weapon.reset();
+    this.viewModel.resetMotion();
     this.hud.hideRespawn();
     this.hud.setDeathFade(0);
     this.audio.setMuffle(0);
@@ -738,7 +809,8 @@ export class Game {
       // While a grenade is in hand the trigger belongs to it, and so does the
       // right mouse button — there is nothing to aim down.
       const armed = !this.grenades.blocksWeapon;
-      this.weapon.setTrigger(armed && firing);
+      if (armed) this.weapon.setTrigger(firing, tapped, this.input.fireLook);
+      else this.weapon.clearTrigger();
       if (armed && this.input.actionPressed('reload')) this.weapon.startReload();
       if (armed && this.input.actionPressed('fireMode')) this.weapon.cycleFireMode();
       this.player.wantsAds = armed && !this.weapon.reloading && this.input.action('aim');
@@ -749,7 +821,7 @@ export class Game {
     } else {
       this.grenades.stow();
       this.grenades.update(dt, { firing: false });
-      this.weapon.setTrigger(false);
+      this.weapon.clearTrigger();
       this.respawnTimer -= dt;
       // A short beat so the kill registers, then the wait is the player's to
       // skip. Nobody wants to sit and watch a timer.
@@ -774,6 +846,9 @@ export class Game {
   }
 
   _render(dt, alpha) {
+    if (this.quality.level === 3 && this.renderer.getPixelRatio() !== window.devicePixelRatio) {
+      this._resizePending = true;
+    }
     // While the modal lobby owns input, retain the blurred scene behind it.
     // Avoid competing with signaling and the other browser during setup.
     const lobby = this.state === 'menu' && this.friends?.panel.open;
@@ -784,7 +859,11 @@ export class Game {
     }
     this._lobbyPainted = lobby;
     if (this._resizePending) this._applyResize();
-    const t0 = performance.now();
+    // Finish camera-independent work before sampling the latest look once.
+    this.world.update(dt, this.time);
+    this.graph.sky.update(dt, this.time);
+    this.graph.updateSkyUniforms();
+    this.graph.setPointLights(this.combat.lights);
 
     // ------------------------------------------------------------ view
     if (this.state === 'playing' || this.state === 'paused') {
@@ -792,6 +871,7 @@ export class Game {
       if (this.state === 'playing' && this.player.alive) this.player.look(look.x, look.y);
       this.player.updateView(dt, alpha, this.time);
       this.player.applyToCamera(this.camera);
+      this.weapon.aimCamera = this.camera;
       if (this.state === 'playing') this.online?.sendPose();
       this._applyAdsZoom(this.player.adsBlend, dt);
       this.vmCamera.position.copy(this.camera.position);
@@ -802,7 +882,7 @@ export class Game {
         camera: this.vmCamera,
         player: this.player,
         weapon: this.weapon,
-        lookDelta: _look.set(look.x * 0.0022, look.y * 0.0022),
+        lookDelta: look,
         wallProximity: this._wallProximity(),
         grenade: this.grenades
       });
@@ -810,19 +890,16 @@ export class Game {
       this.viewModel.root.visible = this.player.alive && !scoped;
       this.hud.setScope(scoped);
       if (this.state === 'playing' && this.player.alive && Settings.data.enemyMarkers) {
-        this.hud.markers.update(this.director.characters, this.camera, this.world.bvh, scoped);
+        this.hud.markers.update(this.director.characters, this.camera, this.world.bvh, scoped, alpha);
       } else this.hud.markers.clear();
       if (this.towers) this.hud.updateGlints(this.director.agents, this.camera);
     } else {
       this._menuCamera(dt);
     }
 
-    this.world.update(dt, this.time);
-    this.graph.sky.update(dt, this.time);
-    this.graph.updateSkyUniforms();
-    this.graph.setPointLights(this.combat.activeLights());
-
+    this.world.probes.sample(this.camera.position, this.factory.eyeProbe);
     for (const character of this.director.characters) {
+      this.world.probes.sample(character.boundsCenter, character.material.uniforms.uLocalProbe.value);
       if (this.state === 'playing' && !this.online?.remotePaused) character.interpolatePose(alpha);
       character.selectDetail(this.camera);
     }
@@ -831,12 +908,7 @@ export class Game {
     this.factory.setForward(this.graph.forward);
     this.graph.render(
       this.camera, this.vmCamera,
-      {
-        world: this.world.scene,
-        transparent: this.combat.transparentScene,
-        viewmodel: this.viewModel.root,
-        viewmodelTransparent: this.viewModel.transparent
-      },
+      this.scenes,
       dt,
       {
         time: this.time,
@@ -867,7 +939,9 @@ export class Game {
       this.input.endFrame();
       this._steppedThisFrame = false;
     }
-    this._trackPerformance(performance.now() - t0, dt);
+    this.frameStats.steps = this.loop.steps;
+    this.frameStats.simulation = this.loop.simulationMs;
+    this._trackPerformance(performance.now() - this.loop.frameStart, dt);
   }
 
   /**
@@ -976,7 +1050,7 @@ export class Game {
 
     const w = this.weapon.hudState();
     this.hud.updateAmmo(w, this.player.alive && !this.grenades.blocksWeapon);
-    this.hud.radar.update(this.player, this.director.characters, this.towers, this.match.elapsed, this.online?.room.ping);
+    this.hud.radar.update(this.player, this.director.characters, this.towers, this.match.elapsed, this.online);
     if (this.state === 'playing' && this.input.action('scoreboard')) {
       if (!this.menu.boardVisible || this.match.elapsed >= this._nextBoardRefresh) {
         this._nextBoardRefresh = this.match.elapsed + .25;
@@ -1037,12 +1111,12 @@ export class Game {
     // Native uses physical display pixels, including on a high-DPI display.
     // Keep HUD coordinates and the other presets in CSS pixels.
     const ratio = this.quality.level === 3 ? window.devicePixelRatio : 1;
-    this.renderer.setDrawingBufferSize(window.innerWidth, window.innerHeight, ratio);
+    this.renderer.setDrawingBufferSize(Math.max(1, window.innerWidth), Math.max(1, window.innerHeight), ratio);
   }
 
   _applyResize() {
     this._resizePending = false;
-    const w = window.innerWidth, h = window.innerHeight;
+    const w = Math.max(1, window.innerWidth), h = Math.max(1, window.innerHeight);
     this._sizeCanvas();
     const aspect = w / h;
     // The FOV setting is horizontal, the way players read it; three wants
@@ -1079,9 +1153,11 @@ export class Game {
    * limited so a bad second cannot become a bad minute.
    */
   _trackPerformance(cpuMs, dt) {
-    this._frameTimes.push(dt);
-    if (this._frameTimes.length > 60) this._frameTimes.shift();
-    const avg = this._frameTimes.reduce((a, b) => a + b, 0) / this._frameTimes.length;
+    this._sampleSum += dt - this._frameTimes[this._sampleIndex];
+    this._frameTimes[this._sampleIndex] = dt;
+    this._sampleIndex = (this._sampleIndex + 1) % this._frameTimes.length;
+    this._sampleCount = Math.min(this._frameTimes.length, this._sampleCount + 1);
+    const avg = this._sampleSum / this._sampleCount;
     this.frameStats.fps = 1 / Math.max(avg, 1e-4);
     this.frameStats.cpu = cpuMs;
     this.frameStats.drawCalls = this.graph.stats.drawCalls;
@@ -1089,7 +1165,7 @@ export class Game {
     this.onFrame?.(dt, cpuMs);
 
     this._dynCooldown = Math.max(0, this._dynCooldown - dt);
-    if (Settings.data.dynamicResolution && this._frameTimes.length === 60 && !this._dynCooldown) {
+    if (!Settings.data.competitive && Settings.data.dynamicResolution && this._sampleCount === 60 && !this._dynCooldown) {
       const next = chooseScale(this._dynScale, this.quality.renderScale, this._frameTimes);
       if (next !== this._dynScale) {
         this._dynCooldown = next < this._dynScale ? 1.2 : 3;
@@ -1100,7 +1176,10 @@ export class Game {
       }
     }
 
+    this._perfWait = (this._perfWait || 0) - dt;
+    if (Settings.data.showFps && this._perfWait > 0) return;
     if (Settings.data.showFps) {
+      this._perfWait = .2;
       this.hud.setPerfVisible(true);
       this.hud.setPerfText(
         `${this.frameStats.fps.toFixed(0)} fps   ${(avg * 1000).toFixed(1)} ms\n`
@@ -1114,14 +1193,14 @@ export class Game {
   }
 
   _applySettings(key) {
-    if (key === 'showRadar' || key === '*') {
+    if (key === 'showRadar' || key === 'initial' || key === '*') {
       this.hud.radar.el.hidden = !Settings.data.showRadar;
     }
     if (key === 'dynamicResolution' && !Settings.data.dynamicResolution) {
       this._dynScale = this.quality.renderScale;
       this.graph.setDynamicScale(this._dynScale);
     }
-    if (key === 'quality' || key === '*') {
+    if (key === 'quality' || key === 'competitive' || key === '*') {
       this.quality = Settings.preset;
       // setQuality reaches the shadow maps, AO, clouds and render scale; just
       // assigning the preset object leaves everything but the resolution stale.
@@ -1141,13 +1220,13 @@ export class Game {
       this.graph.updateSkyUniforms();
     }
     if (key === 'fov' || key === 'viewmodelFov' || key === '*') this._resizePending = true;
-    if (key === 'masterVolume' || key === '*') {
+    if (key === 'masterVolume' || key === 'initial' || key === '*') {
       this.audio.setVolumes({ master: Settings.data.masterVolume });
     }
     const cp = this.graph.compositePass.uniforms;
-    cp.uGrain.value = Settings.data.filmGrain;
-    cp.uChromatic.value = Settings.data.chromaticAberration;
-    cp.uVignette.value = Settings.data.vignette;
+    cp.uGrain.value = Settings.data.competitive ? 0 : Settings.data.filmGrain;
+    cp.uChromatic.value = Settings.data.competitive ? 0 : Settings.data.chromaticAberration;
+    cp.uVignette.value = Settings.data.competitive ? 0 : Settings.data.vignette;
   }
 
   /** Global keys that work in every state. */
@@ -1178,7 +1257,9 @@ export class Game {
     if (code === 'Enter' && this.state === 'ended') { this.menu.onRestart(); return true; }
     if (code === 'KeyO' && this.menu.visible) { this.menu.toggleSettings(); return true; }
     if (code === 'Backquote') {
+      const previous = this.graph.forward;
       this.graph.debugView = (this.graph.debugView + 1) % 10;
+      if (this.graph.forward !== previous) this.graph.resize(this.canvas.width, this.canvas.height, true);
       return true;
     }
     return false;
@@ -1209,4 +1290,3 @@ const _candidate = new THREE.Vector3();
 const _sightA = new THREE.Vector3();
 const _sightB = new THREE.Vector3();
 const _proj = new THREE.Vector3();
-const _look = new THREE.Vector2();

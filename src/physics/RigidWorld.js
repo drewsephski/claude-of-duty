@@ -102,7 +102,12 @@ export class RigidWorld {
     this.maxBodies = maxBodies;
     for (let i = 0; i < maxBodies; i++) this.pool.push(new RigidBody());
     this.grid = new Map();
-    this._tris = [];
+    this._buckets = [];
+    this._tris = new Uint32Array(64);
+    this._triCount = 0;
+    this._visitTriangle = t => {
+      if (this._triCount < this._tris.length) this._tris[this._triCount++] = t;
+    };
     this._contacts = [];
     this._contactCount = 0;
     for (let i = 0; i < 512; i++) {
@@ -215,7 +220,7 @@ export class RigidWorld {
 
     this._contactCount = 0;
     for (const b of bodies) if (!b.sleeping) this._resolveStatic(b, dt);
-    this._broadphase();
+    if (active && bodies.length > 1) this._broadphase();
 
     // sequential impulse solve with warm-started accumulation
     const iterations = 6;
@@ -245,13 +250,14 @@ export class RigidWorld {
   _resolveStatic(b, dt) {
     const soup = this.bvh.soup;
     const r = b.radius;
-    let count = 0;
+    this._triCount = 0;
     const tris = this._tris;
     this.bvh.overlapBox(
       b.position.x - r, b.position.y - r, b.position.z - r,
       b.position.x + r, b.position.y + r, b.position.z + r,
-      (t) => { if (count < 64) tris[count++] = t; }
+      this._visitTriangle
     );
+    const count = this._triCount;
     if (count === 0) return;
 
     for (let i = 0; i < count; i++) {
@@ -338,7 +344,11 @@ export class RigidWorld {
       const cz = Math.floor(b.position.z / CELL);
       const key = (cx * 73856093) ^ (cy * 19349663) ^ (cz * 83492791);
       let list = this.grid.get(key);
-      if (!list) { list = []; this.grid.set(key, list); }
+      if (!list) {
+        list = this._buckets[this.grid.size] ??= [];
+        list.length = 0;
+        this.grid.set(key, list);
+      }
       list.push(i);
     }
 

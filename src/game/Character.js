@@ -77,6 +77,7 @@ export class Character {
     this.velocity = new THREE.Vector3();
     /** Centre of the broad-phase sphere; the body, not the feet. */
     this.boundsCenter = new THREE.Vector3();
+    this.previousHead = new THREE.Vector3();
     this.yaw = 0;
     this.pitch = 0;
     this.stance = 'stand';
@@ -199,6 +200,7 @@ export class Character {
       this.pitch = control.pitch;
       this.stance = control.stance;
       this.aiming = control.aiming;
+      this.previousHead.copy(this.rig.joints[RD.HEAD]);
       this.rig.root.copy(this.position);
 
       this.rig.update(dt, {
@@ -231,6 +233,7 @@ export class Character {
     // On the first pose after a spawn there is no history, and an identity
     // previous pose would smear the whole body across the motion buffer.
     if (this._poseHistory === false) {
+      this.previousHead.copy(this.rig.joints[RD.HEAD]);
       for (let i = 0; i < BONE_COUNT; i++) this._lastTick[i].copy(this._bones[i]);
       this.commitPose();
       this._poseHistory = true;
@@ -300,8 +303,11 @@ export class Character {
   }
 
   /** Eye position used by AI line-of-sight and by the audio listener. */
-  getEyePosition(out) {
-    return out.copy(this.rig.joints[RD.HEAD]);
+  // Visibility queries use the live tick. HUD markers follow the same
+  // interpolated head as the displayed mesh.
+  getEyePosition(out, alpha = 1) {
+    const head = this.rig.joints[RD.HEAD];
+    return alpha === 1 ? out.copy(head) : out.lerpVectors(this.previousHead, head, alpha);
   }
 
   dispose() {

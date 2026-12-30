@@ -124,3 +124,109 @@ test('the remote support hand follows the shotgun pump through recoil and recove
   expect(travel).toBeCloseTo(.093, 3);
   expect(rig.pump).toBe(0);
 });
+
+test('clean 60 Hz movement lowers delay, reserves more after loss and settles again', () => {
+  const motion = new MotionBuffer();
+  const tick = i => {
+    motion.push(pose(i / 60), .045 + i / 60);
+    motion.sample(1 / 120);
+    motion.sample(1 / 120);
+  };
+  for (let i = 0; i < 90; i++) tick(i);
+  expect(motion.delay).toBeLessThan(.027);
+  tick(94);
+  expect(motion.delay).toBeGreaterThan(.055);
+  for (let i = 95; i < 210; i++) tick(i);
+  expect(motion.delay).toBeLessThan(.027);
+  expect(motion.latest - motion.cursor).toBeLessThan(.035);
+});
+
+test('a short network stall recovers without snapping a moving player', () => {
+  const motion = new MotionBuffer();
+  motion.push(pose(1), 1.05);
+  motion.sample(.3);
+  motion.push(pose(1.29), 1.34);
+  let x = 5;
+  for (let i = 0; i < 20; i++) {
+    const point = motion.sample(1/120).position.x;
+    expect(point - x).toBeGreaterThanOrEqual(0);
+    expect(point - x).toBeLessThan(.13);
+    x = point;
+  }
+  expect(x).toBeCloseTo(6.45);
+});
+
+test('a moving peer crosses a 450 ms outage continuously and follows a safe corner', () => {
+  const motion = new MotionBuffer();
+  motion.push(pose(1), 1.05);
+  motion.sample(.4);
+  motion.push({ ...pose(1.45), p: [6.5,0,-2.5] }, 1.5, [new Vector3(6.5,0,-4)]);
+  let last = motion.position.clone();
+  for (let i = 0; i < 36; i++) {
+    const { position } = motion.sample(1/120);
+    expect(position.distanceTo(last)).toBeLessThan(.18);
+    expect(position.x >= 6.499 || position.z <= -3.999).toBe(true);
+    last.copy(position);
+  }
+  expect(last.toArray()).toEqual([6.5,0,-2.5]);
+});
+
+test('movement and shot origins respect closed cover and plausible speeds', async () => {
+  const { movementPath, validOrigin } = await import('../src/net/DuelValidation.js');
+  const start = new Vector3(0,0,0);
+  const bvh = { occluded: (a,b) => a.x < .2 && b.x >= .2 && a.z < .5 && b.z < .5 };
+  const world = { bvh, duel: { nav: { findPath: () => null } } };
+  expect(movementPath(world, start, new Vector3(0,0,5), .05)).toBe(false);
+  expect(movementPath(world, start, new Vector3(.4,0,0), .3)).toBe(false);
+  expect(movementPath(world, start, new Vector3(0,0,.28), .025)).toBeNull();
+  const samples = [{ stamp: 1, p: [0,0,0] }];
+  expect(validOrigin(new Vector3(.35,1.5,0), 1, samples, start, bvh)).toBe(false);
+  expect(validOrigin(new Vector3(-.35,1.5,0), 1, samples, start, bvh)).toBe(true);
+  expect(validOrigin(new Vector3(0,3,0), 1, samples, start, bvh)).toBe(false);
+});
+
+test('a burst before the first sample keeps the queued approach to a corner', () => {
+  const motion = new MotionBuffer();
+  motion.push(pose(1), 1.03);
+  motion.push(pose(1.1), 1.13);
+  motion.push({ ...pose(1.52), p: [5.5, 0, -1.8] }, 1.55);
+  let previous = new Vector3(5, 0, -4);
+  for (let i = 0; i < 40; i++) {
+    const { position } = motion.sample(1/120);
+    expect(position.distanceTo(previous)).toBeLessThan(.15);
+    expect(position.x >= 5.499 || position.z <= -3.999).toBe(true);
+    previous.copy(position);
+  }
+  expect(previous.toArray()).toEqual([5.5, 0, -1.8]);
+});
+
+test('asymmetric links tolerate reorder, a loss burst and an outage in opposite directions', () => {
+  for (const latency of [.018, .132]) {
+    const motion = new MotionBuffer();
+    const packets = [];
+    for (let i = 0; i < 360; i++) {
+      if ((i >= 90 && i < 99) || (i >= 180 && i < 216)) continue;
+      const time = i / 60;
+      packets.push({ frame: pose(time), arrival: time + latency + (i % 7 === 0 ? .043 : 0) });
+    }
+    packets.sort((a, b) => a.arrival - b.arrival);
+    let last = null, stale = 0, maxStep = 0;
+    for (let i = 0; i < 800; i++) {
+      while (packets.length && packets[0].arrival <= i / 120) {
+        const { frame, arrival } = packets.shift();
+        if (!motion.push(frame, arrival)) stale++;
+      }
+      const p = motion.sample(1/120);
+      if (!p) continue;
+      const x = p.position.x;
+      if (last !== null) {
+        if (x < last) throw new Error('Reversed remote position');
+        maxStep = Math.max(maxStep, x - last);
+      }
+      last = x;
+    }
+    expect(maxStep).toBeLessThan(.15);
+    expect(stale).toBeGreaterThan(20);
+    expect(last).toBeCloseTo(359 / 12);
+  }
+});

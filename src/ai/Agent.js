@@ -595,7 +595,7 @@ export class Agent {
     _dest.copy(this.controller.position)
       .addScaledVector(_side, 2.6)
       .addScaledVector(_dir, push * 3.0);
-    if (this.nav.isWalkableAt(_dest.x, _dest.z)) {
+    if (this.nav.canWalkDirect(this.controller.position, _dest)) {
       this._steerDirect(_dest);
     } else {
       this.strafeDir *= -1;
@@ -612,12 +612,12 @@ export class Agent {
   _move(dt) {
     const move = this._desiredMove;
     // Follow the path unless a direct steer was already issued this frame.
-    if (this.path.length && this.pathIndex < this.path.length) {
+    while (move.lengthSq() < 1e-6 && this.pathIndex < this.path.length) {
       const wp = this.path[this.pathIndex];
       const dx = wp.x - this.controller.position.x;
       const dz = wp.z - this.controller.position.z;
       const d2 = dx * dx + dz * dz;
-      const arrive = this.pathIndex === this.path.length - 1 ? 0.5 : 0.9;
+      const arrive = this.pathIndex === this.path.length - 1 ? 0.5 : 0.32;
       if (d2 < arrive * arrive) {
         this.pathIndex++;
       } else {
@@ -673,8 +673,18 @@ export class Agent {
         this.stuckTimer = 0;
         this.path.length = 0;
         this.strafeDir *= -1;
-        const p = this.nav.randomPoint(this.rng, _dest, this.controller.position, 4);
-        if (p) this._repath(p);
+        // Try a short, walkable sidestep before abandoning this route.
+        _side.set(-move.z, 0, move.x).normalize().multiplyScalar(this.strafeDir);
+        for (const offset of [1.25, -1.25]) {
+          _dest.copy(c.position).addScaledVector(_side, offset);
+          if (!this.nav.canWalkDirect(c.position, _dest)) continue;
+          this._repath(_dest);
+          if (this.path.length) break;
+        }
+        if (!this.path.length) {
+          const p = this.nav.randomPoint(this.rng, _dest, c.position, 4);
+          if (p) this._repath(p);
+        }
       }
     } else this.stuckTimer = 0;
 

@@ -483,6 +483,13 @@ export class NavGrid {
   }
 
   /** Bresenham-style walkability test between two cells, for path smoothing. */
+  canWalkDirect(origin, goal) {
+    const ax = this.cellX(origin.x), az = this.cellZ(origin.z);
+    const bx = this.cellX(goal.x), bz = this.cellZ(goal.z);
+    return this.inBounds(ax, az) && this.inBounds(bx, bz)
+      && this._walkLine(this.index(ax, az), this.index(bx, bz));
+  }
+
   _walkLine(a, b) {
     const w = this.w;
     let x0 = a % w, z0 = (a / w) | 0;
@@ -499,6 +506,10 @@ export class NavGrid {
       prevH = this.height[i];
       if (x0 === x1 && z0 === z1) return true;
       const e2 = err * 2;
+      // Smoothing and direct steering must obey the same diagonal
+      // clearance rule as A*. Otherwise a shortcut can clip a corner.
+      if (e2 > -dz && e2 < dx &&
+        (!this.walkable[i + sx] || !this.walkable[i + sz * w])) return false;
       if (e2 > -dz) { err -= dz; x0 += sx; }
       if (e2 < dx) { err += dx; z0 += sz; }
     }

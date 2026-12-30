@@ -85,7 +85,10 @@ export class ShadowSystem {
       this.matrices.push(new THREE.Matrix4());
     }
     this.splits = new THREE.Vector4();
+    this._distances = [];
     this._frame = 0;
+    this._uncovered = 0;
+    this._viewToShadow = new THREE.Matrix4();
     this._previousEye = new THREE.Vector3();
     this._previousRotation = new THREE.Quaternion();
     this._previousSun = new THREE.Vector3();
@@ -103,7 +106,8 @@ export class ShadowSystem {
   computeSplits(near, far) {
     const n = Math.max(near, 0.1);
     const f = Math.min(far, this.maxDistance);
-    const out = [];
+    const out = this._distances;
+    out.length = 0;
     for (let i = 1; i <= this.cascadeCount; i++) {
       const p = i / this.cascadeCount;
       const log = n * Math.pow(f / n, p);
@@ -117,7 +121,7 @@ export class ShadowSystem {
   // Keep close contact shadows live. Alternate the middle cascade with
   // one far cascade. Camera cuts and lighting changes invalidate all layers.
   _refreshes(c) {
-    if (this._refreshAll || c === 0) return true;
+    if (this._refreshAll || c === 0 || (this._uncovered & (1 << c))) return true;
     // Offset the more distant updates from the half-rate cloud march.
     const compact = this.resolution <= 1024;
     if (compact && !(this._frame & 1)) return false;
@@ -126,7 +130,23 @@ export class ShadowSystem {
     return (frame & 1) === 1 && (frame >> 1) % (this.cascadeCount - 2) === c - 2;
   }
 
+  // Project the two slice rectangles into the cached orthographic map.
+  // Absolute row sums give the exact extrema of all eight corners without
+  // allocating or transforming eight vectors. Reserve a texel for filtering.
+  _covers(c, view, near, far, tanX, tanY) {
+    const m = this._viewToShadow.multiplyMatrices(this.matrices[c], view).elements;
+    const edge = 1 - 2 / this.resolution;
+    for (let axis = 0; axis < 3; axis++) {
+      const span = Math.abs(m[axis]) * tanX + Math.abs(m[axis + 4]) * tanY;
+      const z = m[axis + 8], origin = m[axis + 12];
+      if (Math.abs(origin - near * z) + near * span > edge ||
+          Math.abs(origin - far * z) + far * span > edge) return false;
+    }
+    return true;
+  }
+
   update(camera, sunDirection) {
+    this._uncovered = 0;
     this._frame++;
     this._refreshAll = this._frame <= 2
       || this._previousEye.distanceToSquared(camera.position) > 1
@@ -155,25 +175,19 @@ export class ShadowSystem {
       // A skipped cascade keeps last frame's camera and matrix. Both halves
       // have to skip together: sampling with a fresher matrix than the map it
       // samples makes the whole cascade swim.
-      if (!this._refreshes(c)) continue;
-
-      // frustum-slice bounding sphere in world space (rotation invariant)
-      const xn = nearD * tanHalfH, yn = nearD * tanHalfV;
-      const xf = farD * tanHalfH, yf = farD * tanHalfV;
-      _corners[0].set(-xn, -yn, -nearD); _corners[1].set(xn, -yn, -nearD);
-      _corners[2].set(-xn, yn, -nearD); _corners[3].set(xn, yn, -nearD);
-      _corners[4].set(-xf, -yf, -farD); _corners[5].set(xf, -yf, -farD);
-      _corners[6].set(-xf, yf, -farD); _corners[7].set(xf, yf, -farD);
-
-      _center.set(0, 0, 0);
-      for (let i = 0; i < 8; i++) {
-        _corners[i].applyMatrix4(invView);
-        _center.add(_corners[i]);
+      if (!this._refreshes(c)) {
+        if (this._covers(c, invView, nearD, farD, tanHalfH, tanHalfV)) continue;
+        // Render must refresh the same layers whose matrices change here.
+        this._uncovered |= 1 << c;
       }
-      _center.multiplyScalar(1 / 8);
-      let radius = 0;
-      for (let i = 0; i < 8; i++) radius = Math.max(radius, _center.distanceTo(_corners[i]));
-      radius = Math.ceil(radius * 16) / 16;
+
+      // Midpoint of the two frustum planes. The four far corners are
+      // equidistant and bound every near corner, even under a sprint zoom.
+      _center.set(0, 0, -(nearD + farD) * .5).applyMatrix4(invView);
+      const half = (farD - nearD) * .5;
+      const extent = half * half + farD * farD * (tanHalfH * tanHalfH + tanHalfV * tanHalfV);
+      // Leave room for texel snapping and the filter footprint.
+      const radius = Math.ceil(Math.sqrt(extent) * 16 / (1 - 4 / this.resolution)) / 16;
 
       const cam = this.cameras[c];
       const texelSize = (radius * 2) / this.resolution;
@@ -192,6 +206,9 @@ export class ShadowSystem {
       _snapped.x = Math.floor(_snapped.x / texelSize) * texelSize;
       _snapped.y = Math.floor(_snapped.y / texelSize) * texelSize;
       _lightSpaceInv.makeRotationFromQuaternion(_q);
+      // Snap depth as well as XY. This keeps static caster bounds reusable
+      // during small head motions. Depth is finer than one shadow texel.
+      _snapped.z = Math.round(_snapped.z / texelSize) * texelSize;
       _snapped.applyMatrix4(_lightSpaceInv);
 
       _eye.copy(_snapped).addScaledVector(_lightDir, radius + 60);
@@ -296,7 +313,6 @@ export class ShadowSystem {
   }
 }
 
-const _corners = Array.from({ length: 8 }, () => new THREE.Vector3());
 const _center = new THREE.Vector3();
 const _eye = new THREE.Vector3();
 const _lightDir = new THREE.Vector3();

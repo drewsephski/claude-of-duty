@@ -12,6 +12,7 @@ export class MaterialFactory {
     this.lightUniforms = lightUniforms;
     this.lib = materialLibrary;
     this.materials = new Set();
+    this.eyeProbe = new THREE.Vector4(0,0,0,0);
   }
 
   // Specialize at preset changes so Native does not carry the temporal
@@ -82,6 +83,8 @@ export class MaterialFactory {
     const mat = this.createDynamic(name, opts);
     mat.uniforms.uPrevViewProjection = { value: prevViewProjection };
     mat.defines.VIEWMODEL = 1;
+    mat.defines.LOCAL_PROBE = 1;
+    mat.uniforms.uLocalProbe = { value: this.eyeProbe };
     mat.userData.viewmodel = true;
     this._addCloseDetail(mat);
     return mat;
@@ -104,6 +107,7 @@ export class MaterialFactory {
         uNormalArray: { value: this.lib.normal },
         uOrmArray: { value: this.lib.orm },
         uDetailStrength: { value: 1.0 },
+        uLocalProbe: { value: new THREE.Vector4(0,0,0,0) },
         uHitFlash: { value: 0 },
         uWound: { value: new THREE.Vector4(0, 0, 0, -1) },
         uBones: { value: null },
@@ -117,6 +121,7 @@ export class MaterialFactory {
       depthTest: true,
       depthWrite: true
     });
+    mat.defines.LOCAL_PROBE = 1;
     mat.name = 'character';
     this._addCloseDetail(mat);
     // Each deployment replaces the squad and its per-character bone arrays.

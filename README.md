@@ -29,8 +29,9 @@ The number under the radar shows round-trip latency in milliseconds.
 The opening countdown shows both weapons. A bar shows the 1.25 seconds of
 protection after each spawn. Firing or throwing a grenade ends it early.
 
-Both players need the same game version. The game sends up to 40 movement
-updates per second over a separate unordered WebRTC channel when available.
+When both peers support it, the game sends 60-byte movement packets up to
+60 times per second over a separate unordered WebRTC channel. It negotiates
+this format during connection and retains the 40 Hz JSON fallback.
 The receiver uses velocity to smooth movement between timestamped positions.
 It adjusts the delay to packet jitter and holds the last position if updates
 stop. Shots, damage and scores stay on the reliable channel. Sprinting,
@@ -156,6 +157,15 @@ See `tests/gameplay.spec.js` for offline and audio checks.
 
 ### Rendering — `src/render`
 
+See [Retina measurements and renderer options](RETINA.md) for the benchmark,
+GPU timing limitations, and experimental Three.js WebGPU pass.
+
+The default renderer uses WebGL2 for scene drawing. When the browser offers
+a hardware WebGPU adapter, a depth pass rasterizes the district from above
+during loading. A WGSL compute pass integrates the nearby horizon and packs
+contact shading into the street texture. The game releases that device after
+the bake. Without WebGPU the original CPU contact map remains available.
+
 The Native preset combines direct and indirect light in the opaque pass.
 Its shaders skip the previous pose and motion vectors. The renderer keeps
 depth on the offscreen scene target and omits it on the final canvas.
@@ -169,7 +179,10 @@ a shorter diffuse lighting path with normal maps and dynamic shadows.
 At 1024-pixel shadow resolution, building hulls cast shadows while props,
 characters and leaf cutouts retain their silhouettes in the nearest cascade.
 At map load, a skyline integral estimates how much diffuse sky reaches each
-street vertex. Weapon textures receive their finish before mip generation.
+street vertex. The same rays capture directional shelter and wall reflectance
+for moving characters and weapons. These probes modulate the sky's spherical
+harmonics and specular response as a player moves between shade and sun.
+Weapon textures receive their finish before mip generation.
 The street contact map also stores weathering and wheel tracks. One
 instanced draw adds soft shadows under boots using the existing foot
 placement probes. A 48³ lookup table combines the AgX contrast curve,
@@ -303,7 +316,13 @@ frames. It is installed at boot and referenced by nothing in the game itself.
 The default Native preset (level 3) targets 60 FPS. It renders one
 sample per physical display pixel, including on high-DPI displays.
 Existing settings are retained. Append `?quality=3&dynres=0` to select
-fixed native rendering. Other quality presets scale from the CSS viewport.
+fixed native rendering. Other numbered quality presets scale from the CSS viewport.
+
+Choose **Display → Competitive** or use `?quality=competitive` to pin the
+native resolution and reduce weapon sway and lens effects. Switch it off
+to restore the previous quality and effects settings. See the
+[gameplay and pacing report](SMOOTHNESS.md) for performance traces,
+the measured shadow tradeoff and online testing.
 
 Dynamic resolution is opt-in. It uses median and 85th percentile frame
 times to adjust shadows, clouds, AO and internal scale, with a minimum

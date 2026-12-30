@@ -141,10 +141,13 @@ test('distance geometry preserves the rig, scoped detail and previous rendered p
   expect(previous.elements[12]).toBe(0);
   character.commitPose();
   expect(previous.elements[12]).toBe(1);
+  const previousHead = character.getEyePosition(new Vector3());
   character.position.x = 1.04;
   character.update(dt, standing);
   character.interpolatePose(.25);
   expect(uBones.value[BONE.PELVIS].elements[12]).toBeCloseTo(1.01);
+  const marker = character.getEyePosition(new Vector3(), .25);
+  expect(marker.distanceTo(previousHead.lerp(character.getEyePosition(new Vector3()), .25))).toBeCloseTo(0);
   expect(previous.elements[12]).toBe(1);
   character.spawn(new Vector3(0, 0, -60), 0);
   character.interpolatePose(.25);

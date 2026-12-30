@@ -12,6 +12,9 @@ export class GameLoop {
     this.render = render;
     this.accumulator = 0;
     this.elapsed = 0;
+    this.frameStart = 0;
+    this.steps = 0;
+    this.simulationMs = 0;
     this.frame = 0;
     this.running = false;
     this._last = 0;
@@ -40,6 +43,7 @@ export class GameLoop {
     if (!this.running) return;
     this._raf = requestAnimationFrame(this._tick);
 
+    this.frameStart = performance.now();
     let dt = (now - this._last) / 1000;
     this._last = now;
     if (!(dt > 0)) dt = 1 / 60;
@@ -62,6 +66,8 @@ export class GameLoop {
     }
     if (steps === this.maxSubSteps) this.accumulator = Math.min(this.accumulator, this.fixedDt);
 
+    this.steps = steps;
+    this.simulationMs = performance.now() - this.frameStart;
     const alpha = this.accumulator / this.fixedDt;
     this.render(dt, alpha, this.elapsed);
     this.frame++;

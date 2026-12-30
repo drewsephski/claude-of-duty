@@ -175,7 +175,12 @@ export class Menu {
     body.innerHTML = '';
 
     body.appendChild(this._group('Display', [
-      this._slider('Quality', 1, 10, 1, Settings.qualityLevel,
+      this._toggle('Competitive', Settings.data.competitive, (v) => {
+        this._set('competitive', v);
+        this._buildSettings();
+        body.querySelector('[aria-label="Competitive"]')?.focus({ preventScroll: true });
+      }, 'Native resolution, reduced camera shake and no lens effects. Switch off to restore your settings.'),
+      !Settings.data.competitive && this._slider('Quality', 1, 10, 1, Settings.qualityLevel,
         (v) => this._set('quality', v),
         (v) => `${v}${v === 3 ? ' · Native' : v === 4 ? ' (ultra)' : ''}${v >= 5 ? ` · ${QUALITY_LEVELS[v - 1].renderScale}x` : ''}`,
         'Level 3 targets 60 FPS at native resolution. Level 4 adds temporal smoothing, ambient occlusion and finer shadows.'),
@@ -183,7 +188,7 @@ export class Menu {
         (v) => this._set('fov', v), (v) => `${v}°`),
       this._slider('Viewmodel FOV', 50, 80, 1, Settings.data.viewmodelFov,
         (v) => this._set('viewmodelFov', v), (v) => `${v}°`),
-      this._toggle('Dynamic resolution', Settings.data.dynamicResolution,
+      !Settings.data.competitive && this._toggle('Dynamic resolution', Settings.data.dynamicResolution,
         (v) => this._set('dynamicResolution', v),
         'Lowers resolution when needed to keep motion smooth.'),
       this._toggle('Enemy markers', Settings.data.enemyMarkers,
@@ -195,7 +200,7 @@ export class Menu {
         (v) => this._set('showFps', v))
     ]));
 
-    body.appendChild(this._group('Image', [
+    if (!Settings.data.competitive) body.appendChild(this._group('Image', [
       // Its own control rather than a property of the quality preset. Motion
       // blur is the most divisive effect in the pipeline and the one most
       // likely to be read as the game stuttering, so it cannot only be
@@ -343,7 +348,7 @@ export class Menu {
     t.className = 'group-title';
     t.textContent = title;
     g.appendChild(t);
-    for (const r of rows) g.appendChild(r);
+    for (const r of rows) if (r) g.appendChild(r);
     return g;
   }
 
