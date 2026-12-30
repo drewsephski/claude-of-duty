@@ -40,7 +40,7 @@ export class Input {
     this.buttons = [false, false, false];
     this.buttonsPressed = [false, false, false];
     this.locked = false;
-    this.keyboardActive = false;
+    this.active = false;
     this.resetAim();
     this.turn = { x: 0, y: 0 };
     this.enabled = true;
@@ -126,7 +126,10 @@ export class Input {
      */
     let lastMoveAt = 0;
     window.addEventListener('mousemove', (e) => {
-      if (!this.locked || !this.enabled) return;
+      // A keyboard player can pick up a mouse and aim without capturing
+      // the cursor or letting incidental trackpad movement turn the camera.
+      const scopedDrag = this.keyboardActive && this.buttons[2];
+      if (!this.enabled || (!this.locked && !scopedDrag)) return;
       const now = performance.now();
       const gap = lastMoveAt ? Math.min(MAX_LOOK_GAP, (now - lastMoveAt) / 1000) : 0.016;
       lastMoveAt = now;
@@ -145,8 +148,9 @@ export class Input {
     });
 
     this.canvas.addEventListener('mousedown', (e) => {
-      if (!this.locked) return;
+      if (!this.enabled || !this.active) return;
       e.preventDefault();
+      if (e.button === 2) this.aimToggled = false;
       if (e.button < 3) {
         if (!this.buttons[e.button]) this.buttonsPressed[e.button] = true;
         this.buttons[e.button] = true;
@@ -213,10 +217,10 @@ export class Input {
    * says "I want Ctrl to be mine, and I accept fullscreen for it".
    */
   async requestLock() {
-    if (Settings.data.controls === 'keyboard') {
-      this.keyboardActive = true;
-      return;
-    }
+    // Deploy and Resume enable buttons immediately, even when pointer
+    // lock is pending or deliberately skipped for keyboard play.
+    this.active = true;
+    if (this.keyboardActive) return;
     if (this.locked) return;
     // Automation never needs the real mouse, and taking it has a cost that
     // lands on somebody else entirely.
@@ -304,7 +308,7 @@ export class Input {
   }
 
   releaseLock() {
-    this.keyboardActive = false;
+    this.active = false;
     this.keys.clear();
     this.buttons.fill(false);
     this.resetAim();
@@ -379,6 +383,10 @@ export class Input {
     }
   }
 
+  get keyboardActive() {
+    return this.active && Settings.data.controls === 'keyboard';
+  }
+
   // Laptop shortcuts supplement the existing bindings. A custom bind wins.
   laptopKey(code) {
     return Settings.data.controls !== 'mouse' && !Object.values(Settings.data.keybinds).includes(code);
@@ -391,7 +399,7 @@ export class Input {
   action(name) {
     if (name === 'crouch' && this.commandCrouch) return true;
     if (name === 'fire' && this.keys.get('KeyX') && this.laptopKey('KeyX')) return true;
-    if (name === 'aim' && (this.aimToggled || this.commandHeld())) return true;
+    if (name === 'aim' && (this.buttons[2] || this.aimToggled || this.commandHeld())) return true;
     const code = Settings.data.keybinds[name];
     if (!code) return false;
     const mouse = mouseIndex(code);
@@ -432,7 +440,7 @@ export class Input {
   updateKeyboardAim(dt, ads) {
     if (this.pressedThisFrame.has('KeyZ') && this.laptopKey('KeyZ') && !this.commandHeld()) {
       this.pressedThisFrame.delete('KeyZ');
-      this.aimToggled = !this.aimToggled;
+      if (!this.buttons[2]) this.aimToggled = !this.aimToggled;
     }
     const x = this._aimKey('ArrowRight') - this._aimKey('ArrowLeft');
     const y = this._aimKey('ArrowDown') - this._aimKey('ArrowUp');

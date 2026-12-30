@@ -105,6 +105,42 @@ test('trackpad shortcuts fire all weapons, mouse retains its normal bindings', a
   session.assertClean();
 });
 
+test('right mouse holds the scope in every input mode, including with a custom aim key', async ({ page }) => {
+  const session = await boot(page);
+  const scope = page.locator('#scope');
+  await page.keyboard.press('m');
+  for (const mode of ['keyboard', 'trackpad', 'mouse']) {
+    await page.locator('[data-device="' + mode + '"]').click();
+    if (mode === 'mouse') await page.evaluate(() => { window.__settings.data.keybinds.aim = 'KeyY'; });
+    await page.locator('.deploy').click();
+    await page.evaluate(() => { window.__game.player.spawnProtect = 100; });
+    await page.mouse.move(640, 360);
+    await page.mouse.down({ button: 'right' });
+    await expect(scope).toBeVisible();
+    if (mode === 'keyboard') {
+      const yaw = await page.evaluate(() => window.__game.player.yaw);
+      await page.mouse.move(670, 360);
+      await page.waitForFunction(before => window.__game.player.yaw !== before, yaw);
+      await page.mouse.click(670, 360);
+      await page.waitForFunction(() => window.__game.weapon.ammo === 4);
+      await expect(scope).toBeVisible();
+    }
+    await page.mouse.up({ button: 'right' });
+    await expect(scope).toBeHidden();
+    if (mode === 'trackpad') {
+      await page.keyboard.press('z');
+      await expect(scope).toBeVisible();
+      await page.mouse.click(640, 360, { button: 'right' });
+      await expect(scope).toBeHidden();
+    }
+    await page.keyboard.press('Escape');
+    await page.locator('#scene').dispatchEvent('mousedown', { button: 2 });
+    expect(await page.evaluate(() => window.__game.input.action('aim'))).toBe(false);
+    await page.keyboard.press('q');
+  }
+  session.assertClean();
+});
+
 test('Mac Command holds the scope on both laptop inputs and leaves mouse aim alone', async ({ page }) => {
   await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'MacIntel' }));
   const session = await boot(page);
