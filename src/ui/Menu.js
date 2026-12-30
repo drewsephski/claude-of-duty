@@ -1,3 +1,4 @@
+import { COMMAND_KEYS } from '../core/Input.js';
 import { keyLabel } from './KeyLabel.js';
 import { Loadout, DIFFICULTIES, TIMES } from './Loadout.js';
 import { Settings, QUALITY_LEVELS } from '../core/Settings.js';
@@ -245,8 +246,11 @@ export class Menu {
     binds.className = 'group bindings';
     const help = document.createElement('p');
     help.className = 'controls-help';
+    const command = COMMAND_KEYS.length
+      ? 'Hold ⌘ to aim and tap X to fire. Release ⌘ before pressing W or R to avoid closing or reloading the tab. '
+      : '';
     const laptop = Settings.data.controls !== 'mouse'
-      ? 'Use arrows to look, X to fire and Z to toggle aim. Custom bindings override these shortcuts. '
+      ? command + 'Use arrows to look, X to fire and Z to toggle aim. Custom bindings override these shortcuts. '
       : '';
     help.textContent = laptop + 'Select a binding, then press a key or mouse button. Esc cancels. '
       + 'Slide while sprinting. With a grenade equipped, hold fire for range and release to throw.';

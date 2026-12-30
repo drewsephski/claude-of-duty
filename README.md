@@ -48,6 +48,11 @@ rifle and keeps your street choice for later.
 | Trackpad | Trackpad or arrow keys | `X` | Tap `Z` to toggle |
 | Keyboard | Arrow keys | `X` | Tap `Z` to toggle |
 
+On Mac in Trackpad or Keyboard mode, hold either `⌘ Command` key to aim,
+tap `X` to shoot and release Command to lower the scope. Release Command
+before pressing `W` or `R` to avoid browser shortcuts. Use `Z` to stay
+scoped while moving.
+
 Your input choice is saved. Keyboard mode works without pointer lock.
 Tap an arrow for a small correction or hold it to turn faster. Custom key
 bindings take priority over the laptop shortcuts.

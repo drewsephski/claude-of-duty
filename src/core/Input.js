@@ -1,5 +1,7 @@
 import { Settings } from './Settings.js';
 
+export const COMMAND_KEYS = /^Mac/.test(navigator.platform) ? ['MetaLeft', 'MetaRight'] : [];
+
 /**
  * Ceiling on believable mouse speed, in pixels per second, and the floor of
  * the per-event budget so a 1 kHz mouse is not throttled by its own tiny gaps.
@@ -70,6 +72,13 @@ export class Input {
         e.preventDefault();
       }
       if (e.repeat) return;
+      if (COMMAND_KEYS.includes(e.code) && this.laptopKey(e.code)) this.aimToggled = false;
+      // macOS can omit keyup for keys pressed with Command. Treat ⌘X as
+      // one trigger pull per press so the next shot doesn't need a scope reset.
+      if (e.code === 'KeyX' && e.metaKey && this.commandHeld() && this.laptopKey(e.code)) {
+        this.pressedThisFrame.add(e.code);
+        return;
+      }
       if (!this.keys.get(e.code)) this.pressedThisFrame.add(e.code);
       this.keys.set(e.code, true);
       if (e.code === 'Escape' && this.onPauseRequested) this.onPauseRequested();
@@ -77,6 +86,12 @@ export class Input {
     const ku = (e) => {
       this.keys.set(e.code, false);
       this.releasedThisFrame.add(e.code);
+      if (COMMAND_KEYS.includes(e.code) && this.laptopKey(e.code) && !this.commandHeld()) {
+        // Recover any missed keyups without dropping held modifiers.
+        for (const code of this.keys.keys()) {
+          if (!/^(Shift|Control|Alt|Meta)(Left|Right)$/.test(code)) this.keys.delete(code);
+        }
+      }
     };
     window.addEventListener('keydown', kd, { passive: false });
     window.addEventListener('keyup', ku);
@@ -357,9 +372,13 @@ export class Input {
     return Settings.data.controls !== 'mouse' && !Object.values(Settings.data.keybinds).includes(code);
   }
 
+  commandHeld() {
+    return COMMAND_KEYS.some(code => this.keys.get(code) && this.laptopKey(code));
+  }
+
   action(name) {
     if (name === 'fire' && this.keys.get('KeyX') && this.laptopKey('KeyX')) return true;
-    if (name === 'aim' && this.aimToggled) return true;
+    if (name === 'aim' && (this.aimToggled || this.commandHeld())) return true;
     const code = Settings.data.keybinds[name];
     if (!code) return false;
     const mouse = mouseIndex(code);
@@ -398,7 +417,7 @@ export class Input {
 
   // Short taps make small corrections. A held arrow accelerates into a turn.
   updateKeyboardAim(dt, ads) {
-    if (this.pressedThisFrame.has('KeyZ') && this.laptopKey('KeyZ')) {
+    if (this.pressedThisFrame.has('KeyZ') && this.laptopKey('KeyZ') && !this.commandHeld()) {
       this.pressedThisFrame.delete('KeyZ');
       this.aimToggled = !this.aimToggled;
     }

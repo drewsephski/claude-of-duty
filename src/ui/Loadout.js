@@ -1,3 +1,4 @@
+import { COMMAND_KEYS } from '../core/Input.js';
 import { WORDMARK } from './Wordmark.js';
 import { keyLabel } from './KeyLabel.js';
 import { Settings } from '../core/Settings.js';
@@ -108,6 +109,7 @@ export class Loadout {
       [keyLabel(binds.crouch), 'Crouch'], [keyLabel(binds.reload), 'Reload'],
       [keyLabel(binds.pause), 'Pause']
     ];
+    if (COMMAND_KEYS.some(shortcut)) guide.splice(3, 0, ['⌘', 'Hold aim']);
     this.el.querySelector('.guide').replaceChildren(...guide.map(([key, action]) => {
       const pair = document.createElement('span');
       const kbd = document.createElement('kbd');

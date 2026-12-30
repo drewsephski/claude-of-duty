@@ -104,3 +104,41 @@ test('trackpad shortcuts fire all weapons, mouse retains its normal bindings', a
   })).toEqual([8, false, false]);
   session.assertClean();
 });
+
+test('Mac Command holds the scope on both laptop inputs and leaves mouse aim alone', async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'MacIntel' }));
+  const session = await boot(page);
+  const scope = page.locator('#scope');
+  await page.keyboard.press('m');
+  for (const [mode, command] of [['keyboard', 'MetaLeft'], ['trackpad', 'MetaRight']]) {
+    await page.locator('[data-device="' + mode + '"]').click();
+    await expect(page.locator('.guide')).toContainText('⌘Hold aim');
+    await page.locator('.deploy').click();
+    await page.evaluate(() => { window.__game.player.spawnProtect = 100; });
+    await page.keyboard.down(command);
+    await expect(scope).toBeVisible();
+    await page.keyboard.press('x');
+    await page.waitForFunction(() => window.__game.weapon.ammo === 4);
+    await page.waitForFunction(() => window.__game.weapon.fireTimer <= 0);
+    await page.keyboard.press('x');
+    await page.waitForFunction(() => window.__game.weapon.ammo === 3);
+    await expect(scope).toBeVisible();
+    await page.keyboard.up(command);
+    await expect(scope).toBeHidden();
+    await page.keyboard.press('z');
+    await expect(scope).toBeVisible();
+    await page.keyboard.down(command);
+    await page.keyboard.up(command);
+    await expect(scope).toBeHidden();
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('q');
+  }
+  await page.locator('[data-device="mouse"]').click();
+  await expect(page.locator('.guide')).not.toContainText('⌘');
+  await page.locator('.deploy').click();
+  await page.keyboard.down('MetaLeft');
+  await page.evaluate(() => window.__harness.wait(0.4));
+  await expect(scope).toBeHidden();
+  await page.keyboard.up('MetaLeft');
+  session.assertClean();
+});
