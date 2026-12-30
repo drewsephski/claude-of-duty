@@ -125,19 +125,16 @@ void main(){
   vec2 clothUV = vec2(vLocal.x + vLocal.z * .71, vLocal.y - vLocal.z * .45);
   clothUV += vec2(2.41, 1.13) * float(vBone);
   if (vLayer == 25.) {
-    // Dye the light armour panels in UV space. Preserve baked seams, scuffs,
-    // the dark rubber and webbing, including across different detail levels.
-    float panel = smoothstep(.08, .39, alb.r);
-    float pattern = fbm(vUv * vec2(42., 69.), 3, .55);
-    vec3 dye = mix(vec3(.16,.26,.24), vec3(.39,.47,.42), smoothstep(.38,.43,pattern));
-    dye *= 1. - .56 * smoothstep(.59,.63,pattern);
-    albedo *= mix(vec3(.78), dye, panel);
+    float panel = alb.a;
+    // Baked seam occlusion is deeper in the weave than on hard plates.
+    albedo *= mix(1., .69 + .31 * orm.r, panel);
     // Layer in the cloth scan at the weave scale. Mips remove the fibres
     // before they alias as the operator moves away.
     vec2 weave = texture(uNormalArray, vec3(vUv * 16., 17.)).xy - .5;
     nrm.xy += weave * panel * .48;
-    rough = mix(.55,.84,panel);
-    metal = .07;
+    float scuff = smoothstep(.09, .32, length(nrm.xy - .5)) * (1. - panel);
+    rough = mix(.52 - scuff * .18, .82, panel);
+    metal = .035 + .23 * scuff;
   }
   if (vLayer == 17.) {
     float camoMask = fbm(clothUV * vec2(13., 22.), 4, .57);

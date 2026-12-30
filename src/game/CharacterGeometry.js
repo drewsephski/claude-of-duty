@@ -51,7 +51,9 @@ class DistantSoldier extends GeometryBuilder {
 export function buildSoldier(team = 'A', variant = 0, rng, distant = false) {
   const pal = TEAM_PALETTES[team] || TEAM_PALETTES.A;
   const jitter = (v, amt) => v.map((c) => c * (1 + (rng.next() - 0.5) * amt));
-  const suit = jitter(pal.uniform, .12);
+  // Keep the same identification bands across field, dust and olive kit.
+  const dye = [[1, 1, 1], [.68, .81, .77], [1.08, .89, .73], [.61, .69, .67]][variant] ?? [1, 1, 1];
+  const suit = jitter(pal.uniform, .12).map((c, i) => c * dye[i]);
   const accent = { layer: LAYER.FABRIC, tint: pal.accent, wear: 0.6, uvScale: 9 };
   const gun = { layer: LAYER.GUNMETAL, tint: [0.22, 0.24, 0.26], wear: 0.6, uvScale: 9 };
   // Team marking. Big, flat and unshaded by detail — this is the part that has

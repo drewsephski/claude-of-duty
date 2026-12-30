@@ -1,3 +1,4 @@
+import { settingSlider } from './Controls.js';
 import { COMMAND_KEYS } from '../core/Input.js';
 import { keyLabel } from './KeyLabel.js';
 import { Loadout, DIFFICULTIES, TIMES } from './Loadout.js';
@@ -363,19 +364,7 @@ export class Menu {
       h.textContent = hint;
       row.querySelector('label').appendChild(h);
     }
-    const input = document.createElement('input');
-    input.type = 'range';
-    input.setAttribute('aria-label', label);
-    input.min = min; input.max = max; input.step = step; input.value = value;
-    const readout = document.createElement('span');
-    readout.className = 'readout';
-    readout.textContent = format(value);
-    input.addEventListener('input', () => {
-      const v = parseFloat(input.value);
-      readout.textContent = format(v);
-      onChange(v);
-    });
-    control.append(input, readout);
+    control.append(...settingSlider({ label, min, max, step, value, onChange, format }));
     return row;
   }
 
@@ -444,7 +433,7 @@ export class Menu {
   showPause() {
     this.el.classList.remove('starting');
     this.el.classList.add('show');
-    this.dom.sub.textContent = this.loadout.weapon.name + ' · ' + (this.loadout.towers ? 'Sniper towers' : 'Street battle');
+    this.dom.sub.textContent = this.loadout.weapon.name + ' · ' + this.loadout.mode.title;
   }
 
   hide() {

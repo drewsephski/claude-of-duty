@@ -482,7 +482,13 @@ export class MapGenerator {
       const sign = rng.bool() ? 1 : -1;
       const x = sign * rng.range(4.2, 5.6);
       const rot = (sign > 0 ? -Math.PI * 0.5 : Math.PI * 0.5) + rng.range(-0.18, 0.18);
-      const v = Props.utilityVehicle(props, x, groundHeightAt(x, z), z + rng.range(-2, 2), rot, rng);
+      // Inside the covered lane the kerb is occupied by shops. Park on
+      // the road side of the stalls, keeping the through route clear.
+      const offset = rng.range(-2, 2);
+      const inMarket = z > laneZ0 && z < laneZ1;
+      const px = inMarket ? sign * 2.1 : x;
+      const pz = inMarket ? z + .9 : z + offset;
+      const v = Props.utilityVehicle(props, px, groundHeightAt(px, pz), pz, rot, rng);
       cover.push({ ...v, type: 'vehicle' });
     }
 

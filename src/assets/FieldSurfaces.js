@@ -1,3 +1,4 @@
+import { GLSL_NOISE } from '../render/shaders/noise.glsl.js';
 import * as THREE from 'three';
 import { FullscreenPass } from '../render/FullscreenPass.js';
 
@@ -9,6 +10,37 @@ out vec4 outColor;
 uniform sampler2D uSource;
 uniform int uOutput;
 uniform vec3 uTint;
+uniform bool uPickup;
+uniform bool uSuit;
+${GLSL_NOISE}
+
+// Bake the recessed radiator, slats, twin reflectors and indicators into
+// the truck's three material maps once, before mip generation.
+vec3 fascia(vec2 uv) {
+  vec2 p = (uv - vec2(.44, .82)) / vec2(1.24, .78) - vec2(0., .124);
+  float rib = fract((p.y + .11) * 32.);
+  float slat = smoothstep(.54, .64, rib) - smoothstep(.87, .99, rib);
+  float bezel = smoothstep(.20, .22, p.x) - smoothstep(.227, .234, p.x);
+  float chrome = max(bezel, slat * (1. - step(.218, p.x)));
+  vec3 base = vec3(.012) + vec3(.29, .28, .26) * chrome;
+  vec3 orm = mix(vec3(.51, .78, .1), vec3(.92, .32, .78), chrome);
+  vec2 slope = vec2(0., (rib - .8) * slat * 1.7);
+  if (p.x > .234) {
+    vec2 lens = vec2(p.x - (p.x < .313 ? .281 : .345), p.y - .031) * vec2(31., 36.);
+    float r = length(lens);
+    float marker = step(.374, p.x);
+    float glass = 1. - smoothstep(.93, 1.06, r);
+    float rim = smoothstep(.67, .9, r);
+    float fluting = cos(uv.x * 425.);
+    base = mix(vec3(.024), vec3(.32,.35,.37) * (1. + lens.y*.46 + rim*.6 + fluting*.12), glass);
+    base = mix(base, vec3(.84,.19,.012) * (.78 + fluting*.17), marker);
+    slope = lens * glass * .51 + vec2(fluting * .11, 0.);
+    orm = vec3(.91, .22, .23);
+  }
+  if (uOutput == 0) return base;
+  if (uOutput == 1) return .5 + .5 * normalize(vec3(slope, 1.));
+  return orm;
+}
 void main() {
   float halfTexel = .5 / float(textureSize(uSource, 0).x);
   vec2 uv = clamp(vUv, halfTexel, 1. - halfTexel);
@@ -18,7 +50,18 @@ void main() {
   if (uOutput == 0) {
     c = mix(c / 12.92, pow((c + .055) / 1.055, vec3(2.4)), step(.04045, c));
     c *= uTint;
+    // Print on the garment once so that mip filtering softens the pattern
+    // at distance. Alpha retains the fabric mask for the weave and sheen.
+    if (uSuit) {
+      float panel = smoothstep(.08, .39, c.r);
+      float pattern = fbm(vUv * vec2(42., 69.), 3, .55);
+      vec3 dye = mix(vec3(.16,.26,.24), vec3(.39,.47,.42), smoothstep(.38,.43,pattern));
+      dye *= 1. - .56 * smoothstep(.59,.63,pattern);
+      c *= mix(vec3(.78), dye, panel);
+      sampleColor.a = panel;
+    }
   }
+  if (uPickup && vUv.x > .41 && vUv.y > .805) c = fascia(vUv);
   outColor = vec4(c, sampleColor.a);
 }
 `;
@@ -83,6 +126,7 @@ export function loadSurfaces(layer) {
   add(layer.GRASS, 'grass');
 
   const pass = new FullscreenPass(COPY, {
+    uPickup: { value: false }, uSuit: { value: false },
     uSource: { value: null }, uOutput: { value: 0 }, uTint: { value: new THREE.Vector3() }
   });
   const ready = Promise.all([...images.values()].map(img => img.decode()));
@@ -95,6 +139,8 @@ export function loadSurfaces(layer) {
       texture.generateMipmaps = false;
       texture.minFilter = THREE.LinearFilter;
       texture.needsUpdate = true;
+      pass.uniforms.uSuit.value = index === layer.SUIT;
+      pass.uniforms.uPickup.value = index === layer.PICKUP;
       pass.uniforms.uSource.value = texture;
       pass.uniforms.uTint.value.fromArray(tint);
       for (let channel = 0; channel < 3; channel++) {

@@ -71,6 +71,9 @@ export class ShadowSystem {
     });
 
     this._swapped = [];
+    this._materials = [];
+    this._actors = [];
+    this._actorGeometry = [];
     this.cameras = [];
     this.matrices = [];
     for (let i = 0; i < cascades; i++) {
@@ -228,18 +231,26 @@ export class ShadowSystem {
     this._swapped.length = 0;
     scene.traverse((o) => {
       if (!o.isMesh || (!o.visible && !o.userData.farShadow)) return;
-      if (o.userData.noShadow) { this._swapped.push([o, o.material]); o.visible = false; return; }
-      this._swapped.push([o, o.material]);
+      if (o.userData.shadowProxy) {
+        this._actors.push(o);
+        this._actorGeometry.push(o.geometry);
+      }
+      this._swapped.push(o);
+      this._materials.push(o.material);
+      if (o.userData.noShadow) { o.visible = false; return; }
       o.material = o.userData.shadowMaterial || this.material;
     });
   }
 
   _swapOut() {
-    for (const [mesh, mat] of this._swapped) {
-      mesh.material = mat;
+    for (let i = 0; i < this._swapped.length; i++) {
+      const mesh = this._swapped[i];
+      mesh.material = this._materials[i];
       mesh.visible = !mesh.userData.farShadow;
     }
-    this._swapped.length = 0;
+    for (let i = 0; i < this._actors.length; i++) this._actors[i].geometry = this._actorGeometry[i];
+    this._actors.length = this._actorGeometry.length = 0;
+    this._swapped.length = this._materials.length = 0;
   }
 
   render(scene, sunDirection) {
@@ -255,11 +266,14 @@ export class ShadowSystem {
       // Once small fittings are below a texel, draw the district hull in
       // their place. Dynamic characters and cloth still cast real shadows.
       const coarse = c > 0 && (this.resolution <= 1024 || this.cameras[c].right * 2 / this.resolution > .035);
-      for (const [mesh] of this._swapped) {
+      for (const mesh of this._swapped) {
         const useHull = coarse || (mesh.userData.building && this.resolution <= 1024);
         if (mesh.userData.nearShadow) mesh.visible = !useHull;
         if (mesh.userData.farShadow) mesh.visible = !!useHull;
       }
+      // The proxy shares the full rig. Keep fingers and equipment in the
+      // near shadow, but avoid skinning them again in every distant slice.
+      if (c > 0) for (const actor of this._actors) actor.geometry = actor.userData.shadowProxy;
       renderer.setRenderTarget(this.target, c);
       renderer.clear(true, true, false);
       renderer.render(scene, this.cameras[c]);

@@ -313,6 +313,11 @@ export class ViewModel {
       this.magazine.position.set(-.007, -.036 - lower, .065 - .055 * insert);
       this.supportHand.position.set(-.022 * reach, -.045 * reach - lower, (.267 - .055 * insert) * reach);
     }
+    // Arc the wrist out around the magwell, then straighten the new
+    // magazine before contact. Keep both transforms neutral while aimed.
+    const turn = lower * (pistol ? .36 : .69);
+    this.supportHand.rotation.z = turn;
+    this.magazine.rotation.z = this.primary === 'shotgun' ? 0 : turn;
     this.supportHand.visible = !this.grenadeMesh.visible;
   }
 

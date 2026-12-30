@@ -36,6 +36,16 @@ function readMesh(name) {
     uv[i * 2] = data.getUint16(k + 10, true) / 65535;
     uv[i * 2 + 1] = data.getUint16(k + 12, true) / 65535;
   }
+  // Project the truck's shared black trim swatch onto a spare corner
+  // of its atlas. Both halves of the fascia use the same lamp assembly.
+  if (name === 'pickup') {
+    for (let i = 0; i < count; i++) {
+      const x = positions[i * 3], y = positions[i * 3 + 1], z = positions[i * 3 + 2];
+      if (z < .46 || y < -.16 || Math.abs(uv[2*i] - .1) > .001 || Math.abs(uv[2*i+1] - .3) > .001) continue;
+      uv[2*i] = .44 + Math.abs(x) * 1.24;
+      uv[2*i+1] = .82 + (y + .124) * .78;
+    }
+  }
   // Bark uses repeating coordinates packed into the unsigned UV range.
   if (name === 'trunk' || name === 'thorns') {
     for (let i = 0; i < uv.length; i++) uv[i] = (uv[i] - .5) * 24;

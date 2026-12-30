@@ -303,7 +303,8 @@ void main(){
   vec4 wp = modelMatrix * vec4(position, 1.0);
 #ifdef FOLIAGE
   float gust = sin(dot(wp.xz, vec2(.87, .64)) + uTime * 1.65);
-  wp.xz += vec2(.013, .007) * gust * clamp(wp.y, 0., 4.);
+  float flutter = sin(dot(wp.xz, vec2(4.1, -3.3)) + wp.y * 2.8 + uTime * 4.9);
+  wp.xz += (vec2(.013, .007) * gust + vec2(.002, -.003) * flutter) * clamp(wp.y, 0., 4.);
 #endif
   vWorldPos = wp.xyz;
   // Lighting, contact dirt and shadow bias all use world axes. The
@@ -629,6 +630,15 @@ void main(){
   bool glazing = windowPane || windshield;
   if (glazing) {
     albedo *= .18;
+    if (windowPane) {
+      // Break up identical glass swatches with recess shade and individual
+      // blinds. Use world axes so the pattern stays put during camera pans.
+      float across = abs(vNormal.z) > .5 ? vWorldPos.x : vWorldPos.z;
+      vec2 bay = vec2(across / 3.4, vWorldPos.y / 3.18);
+      float blind = hash12(floor(bay));
+      float closed = smoothstep(1.08 - blind, 1.10 - blind, fract(bay.y));
+      albedo += vec3(.044,.036,.025) * closed * blind;
+    }
     rough = .2;
     metal = 0.;
   } else if (layer == 37. && ((abs(vUv.y - .1) < .001 &&
@@ -752,7 +762,13 @@ void main(){
     float wrap = 0.40 + 0.60 * fill;
     // Keep specular metal distinct from the matte furniture. A broad
     // reflection from the open sky rolls across bevels during inspection.
-    float skyStrip = smoothstep(.48, .93, reflect(-V, N).y);
+    vec3 reflected = reflect(-V, N);
+    float skyStrip = smoothstep(.48, .93, reflected.y);
+    // Soft warm paving below and a cooler sky above the roof line.
+    // Grazing reflections pick out the sight, barrel and receiver edges.
+    float rim = pow(clamp(1. - dot(N,V), 0., 1.), 4.);
+    vec3 horizon = mix(vec3(.34,.23,.14), vec3(.64,.79,1.), smoothstep(.04,.48,reflected.y));
+    ambient += horizon * fillLum * ao * (.024 + .21 * rim) * (1. - rough) * (.42 + .58 * metal);
     ambient += fillLum * ao * (albedo * (.43 * wrap * (1. - .64 * metal))
       + mix(vec3(.012), albedo, metal) * skyStrip * (1. - rough) * .32);
   }

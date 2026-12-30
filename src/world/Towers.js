@@ -1,6 +1,5 @@
 import * as THREE from 'three';
-import { BVH, TriangleSoup } from '../physics/BVH.js';
-import { GeometryBuilder } from './GeometryBuilder.js';
+import { buildOverlay } from './Overlay.js';
 import { LAYER } from './MaterialLibrary.js';
 
 export const NEST = new THREE.Vector3(0, 18, 32);
@@ -60,18 +59,9 @@ function tower(b, { x, y, z }, home) {
   for (let i = 0; i < 3; i++) box(w * 0.31, 6.8 - i * 0.33, -1, 1 + i * 0.4, 0.05, 0.05, steel);
 }
 
-// Keep the street collision tree and its baked nav grid untouched between rounds.
 export function buildTowers(world) {
-  const base = world.soup;
-  const soup = new TriangleSoup(base.count + 2048);
-  soup.positions.set(base.positions.subarray(0, base.count * 9));
-  soup.surfaces.set(base.surfaces.subarray(0, base.count));
-  soup.count = base.count;
-  const batch = new GeometryBuilder(soup, 'watchtowers');
-  tower(batch, NEST, true);
-  for (const post of POSTS) tower(batch, post, false);
-  const mesh = new THREE.Mesh(batch.build(), world.staticMaterial);
-  world.scene.add(mesh);
-  world.meshes.push(mesh);
-  return { mesh, bvh: new BVH(soup) };
+  return buildOverlay(world, 'watchtowers', batch => {
+    tower(batch, NEST, true);
+    for (const post of POSTS) tower(batch, post, false);
+  });
 }

@@ -1,6 +1,8 @@
+import { installStaticCulling } from './StaticVisibility.js';
 import { WORLD_VERT, CANOPY_DEPTH } from '../render/shaders/world.glsl.js';
 import * as THREE from 'three';
 import { bakeContacts, bakeSkyline } from './ContactMap.js';
+import { buildDuel } from './Duel.js';
 import { buildTowers } from './Towers.js';
 import { BVH } from '../physics/BVH.js';
 import { MapGenerator, MAP, groundHeightAt } from './MapGenerator.js';
@@ -11,13 +13,14 @@ import { ClothSystem, CableSystem } from './ClothSystem.js';
 function staticCells(batch) {
   const source = batch.build();
   if (!['props', 'ground', 'foliage', 'perimeter', 'clutter'].includes(batch.name)) return [source];
+  const cellSize = batch.name === 'ground' ? 32 : 20;
   const cells = new Map();
   const point = new THREE.Vector3();
   const { position } = source.attributes;
   const indices = source.index.array;
   for (let i = 0; i < indices.length; i += 3) {
     point.fromBufferAttribute(position, indices[i]);
-    const key = Math.floor(point.x / 32) + ':' + Math.floor(point.z / 32);
+    const key = Math.floor(point.x / cellSize) + ':' + Math.floor(point.z / cellSize);
     if (!cells.has(key)) cells.set(key, { indices: [], bounds: new THREE.Box3() });
     const cell = cells.get(key);
     for (let j = i; j < i + 3; j++) {
@@ -58,12 +61,13 @@ export class World {
     this.data = data;
     this.soup = data.soup;
     this.towers = null;
+    this.duel = null;
     this.bvh = this.streetBvh = new BVH(data.soup);
     const tBvh = performance.now();
 
     const staticMat = this.factory.create({ name: 'world-static' });
     const extent = new THREE.Vector2();
-    this.contacts = bakeContacts(data.batches, extent);
+    this.contacts = bakeContacts(data.batches, extent, data.coverPoints);
     this.skyline = bakeSkyline(data.buildings, extent);
     staticMat.uniforms.uSkyline = { value: this.skyline };
     staticMat.defines.STREET_CONTACTS = 1;
@@ -95,6 +99,8 @@ export class World {
         this.meshes.push(mesh);
       }
     }
+
+    installStaticCulling(this.scene, this.meshes);
 
     // Keep building and street proxies separate. At native shadow density
     // the nearest cascade still needs the actual people, trees and props.
@@ -136,10 +142,12 @@ export class World {
     return this;
   }
 
-  setTowers(enabled) {
-    if (enabled) this.towers ??= buildTowers(this);
-    if (this.towers) this.towers.mesh.visible = enabled;
-    this.bvh = enabled ? this.towers.bvh : this.streetBvh;
+  setMode(id) {
+    if (id === 'towers') this.towers ??= buildTowers(this);
+    if (id === 'duel') this.duel ??= buildDuel(this);
+    if (this.towers) this.towers.mesh.visible = id === 'towers';
+    if (this.duel) this.duel.mesh.visible = id === 'duel';
+    this.bvh = id === 'towers' ? this.towers.bvh : id === 'duel' ? this.duel.bvh : this.streetBvh;
   }
 
   update(dt, time) {

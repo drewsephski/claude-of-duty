@@ -1,3 +1,4 @@
+import { DUEL, STREET, TOWERS, skillRange } from './Modes.js';
 import { chooseScale } from '../render/FrameBudget.js';
 import * as THREE from 'three';
 import { Settings } from '../core/Settings.js';
@@ -38,12 +39,6 @@ import { showFatalOverlay } from '../ui/Fatal.js';
  * render rate from interpolated state.
  */
 
-/**
- * How many hostiles hold the district. There is no friendly side, so this is
- * everyone in the match besides the player; they respawn on a timer, which
- * keeps the pressure roughly constant however fast the player clears them.
- */
-const OPPOSITION = 6;
 /**
  * Box-filter a GL readback into a small RGBA buffer, flipping the y axis so
  * row 0 is the top of the screen the way every other image API expects.
@@ -123,13 +118,6 @@ const SPRINT_FOV_GAIN = 1.07;
  * reference makes the blur mean a shutter speed instead of a frame.
  */
 const MOTION_BLUR_REFERENCE_DT = 1 / 60;
-
-const DIFFICULTY_SKILL = {
-  recruit: [0.18, 0.38],
-  regular: [0.38, 0.62],
-  veteran: [0.58, 0.82],
-  elite: [0.78, 0.98]
-};
 
 export class Game {
   constructor(canvas, uiRoot) {
@@ -221,7 +209,7 @@ export class Game {
     this.world = new World(this.factory).build(WORLD_SEED);
 
     await loading.step(0.50, 'Baking navigation');
-    this.nav = new NavGrid(this.world.bvh, this.world.bounds, {
+    this.streetNav = this.nav = new NavGrid(this.world.bvh, this.world.bounds, {
       buildings: this.world.buildings, playBounds: this.world.playBounds
     }).bake();
 
@@ -477,6 +465,19 @@ export class Game {
 
   // ------------------------------------------------------------ match flow
 
+  _setMode(mode) {
+    this.mode = mode;
+    this.world.setMode(mode.id);
+    this.towers = this.director.towers = mode === TOWERS;
+    const duel = mode === DUEL ? this.world.duel : null;
+    this.director.duel = duel;
+    this.nav = this.director.nav = duel?.nav ?? this.streetNav;
+    this.hud.radar.setMap(this.nav, mode === DUEL);
+    for (const system of [this.combat, this.rigid, this.player.controller, this.director]) {
+      system.bvh = this.world.bvh;
+    }
+  }
+
   startMatch() {
     this.menu.hide();
     this.menu.hideBoard();
@@ -484,12 +485,8 @@ export class Game {
     this.hud.setVisible(true);
     this.state = 'playing';
 
-    const { towers, weapon } = this.menu.loadout;
-    this.towers = this.director.towers = towers;
-    this.world.setTowers(towers);
-    for (const system of [this.combat, this.rigid, this.player.controller, this.director]) {
-      system.bvh = this.world.bvh;
-    }
+    const { mode, towers, weapon } = this.menu.loadout;
+    this._setMode(mode);
     this.weapon.equip(weapon);
     this.viewModel.equip(weapon.id);
     this.player.opticZoom = weapon.zoom ?? 1;
@@ -497,8 +494,8 @@ export class Game {
     this._adsZoomApplied = -1;
     this.grenades.reset();
     this._pendingHits.length = 0;
-    this.match.scoreLimit = towers ? 12 : 30;
-    this.match.timeLimit = towers ? 300 : 600;
+    this.match.scoreLimit = mode.score;
+    this.match.timeLimit = mode.minutes * 60;
     this.match.reset();
     this.match.registerPlayer(0, { name: 'YOU', team: 'A', isLocal: true });
 
@@ -506,8 +503,7 @@ export class Game {
     // the match is the player against the district, and a squad of friendlies
     // stealing kills makes the score on the HUD somebody else's business.
     this.director.dispose();
-    const [lo, hi] = DIFFICULTY_SKILL[Settings.data.difficulty] ?? DIFFICULTY_SKILL.regular;
-    this.director.spawnTeam('B', towers ? POSTS.length : OPPOSITION, [lo, hi]);
+    this.director.spawnTeam('B', mode.rivals, skillRange(mode, Settings.data.difficulty));
     const variants = new Set(this.director.characters.map(c => c.models));
     this._stageGeometry([...variants].flatMap(({ near, far }) => [near, far]));
     for (const c of this.director.characters) {
@@ -529,6 +525,7 @@ export class Game {
 
     this.input.requestLock();
     if (towers) this.hud.announce('Sniper towers', 'First to 12  ·  Crouch to take cover');
+    else if (mode === DUEL) this.hud.announce(mode.title, 'First to ' + mode.score + '  ·  ' + mode.minutes + ' minutes');
     else this.hud.announce('Suq Al-Rimal', Settings.data.showRadar ? 'First to 30  ·  3 kills in one life for recon' : 'First to 30');
   }
 
@@ -553,7 +550,7 @@ export class Game {
     this.state = 'menu';
     this.director.dispose();
     this.combat.clear();
-    this.world.setTowers(false);
+    this._setMode(STREET);
     this._applyAdsZoom(0);
     this.hud.setVisible(false);
     this.hud.clear();
@@ -602,6 +599,7 @@ export class Game {
    * a clear line down it.
    */
   _pickRespawn() {
+    if (this.mode === DUEL) return this.world.duel.spawn(this.rng, this.director.characters[0]);
     const enemies = [];
     for (const c of this.director.characters) {
       if (c.alive && c.team !== this.player.team) enemies.push(c);
@@ -924,7 +922,7 @@ export class Game {
       if (!this.menu.boardVisible || this.match.elapsed >= this._nextBoardRefresh) {
         this._nextBoardRefresh = this.match.elapsed + .25;
         this.menu.showBoard({
-          result: this.towers ? 'Sniper towers' : 'Street battle', live: true,
+          result: this.mode.title, live: true,
           scoreA: this.match.scores.A, scoreB: this.match.scores.B,
           rows: this.match.scoreboard(), reason: 'First to ' + this.match.scoreLimit
         });

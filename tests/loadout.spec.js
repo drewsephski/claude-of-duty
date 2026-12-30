@@ -62,7 +62,8 @@ test('keyboard-only tower round has cover, accurate scoring and a clean return t
   expect(await page.evaluate(() => window.__game.player.yaw)).toBeLessThan(yaw[1]);
   await page.keyboard.press('Escape');
   await page.keyboard.press('q');
-  await page.keyboard.press('m');
+  await page.keyboard.press('m'); // towers to duel
+  await page.keyboard.press('m'); // duel to street
   await page.keyboard.press('Enter');
   expect(await page.evaluate(() => {
     const g = window.__game;

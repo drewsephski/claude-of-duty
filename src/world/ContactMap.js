@@ -2,7 +2,7 @@ import * as THREE from 'three';
 
 // Project low edges onto the street once at map creation. This keeps the
 // soft occlusion underneath stalls and along walls even outside the screen.
-export function bakeContacts(batches, bounds) {
+export function bakeContacts(batches, bounds, coverPoints) {
   const width = 896, height = 1344, density = 8;
   const pixels = new Uint8Array(width * height);
   const radius = 5;
@@ -37,6 +37,23 @@ export function bakeContacts(batches, bounds) {
       const q = pos[c + 1] === high ? b : c;
       stroke(pos[p] * density + width / 2 - .5, pos[p + 2] * density + height / 2 - .5,
         (pos[q] - pos[p]) * density, (pos[q + 2] - pos[p + 2]) * density);
+    }
+  }
+  // Wheels and stall legs touch the road only at points, but their bodies
+  // screen much more of the sky. Bake a soft footprint under each one in
+  // the same channel as the sharp contacts, with no extra texture reads.
+  for (const { x, z, type } of coverPoints) {
+    const vehicle = type === 'vehicle';
+    if (!vehicle && type !== 'stall' && type !== 'cart') continue;
+    const rx = density * (vehicle ? 1.55 : 1.44);
+    const rz = density * (vehicle ? 3.18 : type === 'cart' ? 1.3 : 1.98);
+    const cx = x * density + width / 2 - .5, cz = z * density + height / 2 - .5;
+    for (let j = Math.max(0, Math.floor(cz - rz)); j < Math.min(height, cz + rz); j++) {
+      for (let i = Math.max(0, Math.floor(cx - rx)); i < Math.min(width, cx + rx); i++) {
+        const d = ((i - cx) / rx) ** 2 + ((j - cz) / rz) ** 2;
+        const k = j * width + i;
+        pixels[k] = Math.max(pixels[k], (vehicle ? 217 : 144) * (1 - THREE.MathUtils.smoothstep(d, .07, 1)));
+      }
     }
   }
   bounds.set(width / density, height / density);

@@ -3,13 +3,16 @@
 **[Play now](https://claude-of-duty-ivory.vercel.app/)**
 
 A browser-native tactical shooter set in a North African market district.
-Play solo against procedurally animated opponents in two modes.
+Play solo against procedurally animated opponents in three modes.
 
 - **Street Battle** pits you against six opponents across the market. First to
-  30 kills wins, with a ten-minute limit.
+  30 kills wins, with a ten-minute limit. Recruit and Regular bots take
+  longer to react and aim less precisely here than in a duel.
 - **Sniper Towers** puts you above the rooftops with a 6× scope. Three marksmen
   change positions between shots. When a scope flashes, hold `C` to duck behind
   the wall. First to 12 kills wins, with a five-minute limit.
+- **1v1 Duel** closes off the bazaar for a five-minute match against a
+  single AI rival. First to seven wins. Both sides respawn after three seconds.
 
 The offline build includes [authored models and photographic materials](src/assets/README.md).
 The game fits shopfronts, balconies, shuttered windows and rooftop equipment
@@ -38,7 +41,7 @@ It writes `test-results/performance.json` with frame-time percentiles.
 ## Controls
 
 On the start screen, press `M` to switch modes, `I` to cycle inputs and
-`Enter` to deploy. In Street Battle select a carbine, sniper rifle, SMG,
+`Enter` to deploy. In Street Battle or 1v1 Duel select a carbine, sniper rifle, SMG,
 automatic pistol or shotgun with `1`–`5`. Sniper Towers equips the sniper
 rifle and keeps your street choice for later.
 

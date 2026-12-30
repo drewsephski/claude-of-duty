@@ -95,6 +95,7 @@ export class CharacterRig {
     this.momentumZ = 0;
     this.bobY = 0;
     this.breathPhase = 0;
+    this.scanYaw = 0;
     this.torsoTwist = 0;
     this.aimBlend = 1;      // 1 = weapon up at the shoulder, 0 = lowered
     this.fireKick = 0;
@@ -186,11 +187,17 @@ export class CharacterRig {
     // ------------------------------------------------------------- torso
     this.breathPhase += dt * (1.57 + this.strideScale * 1.6);
     const breathing = Math.sin(this.breathPhase);
+    // A relaxed patrol shifts weight between planted feet and scans the
+    // lane. Fade to a steady cheek weld before aiming or reloading.
+    const relaxed = (1 - this.aimBlend) * (1 - this.strideScale * .68);
+    const balance = relaxed * Math.sin(this.breathPhase * .53);
+    const scan = .27 * Math.sin(this.breathPhase * .83) + .11 * Math.sin(this.breathPhase * 1.51);
+    this.scanYaw = damp(this.scanYaw, this.reloadPhase >= 0 ? 0 : relaxed * scan, 12, dt);
     const crouch = 1 - THREE.MathUtils.smoothstep(this.stanceHeight, .55, .86);
     const spinePitch = this.lean + .10 * this.aimBlend + .28 * crouch - breathing * .009;
     const hipY = this.root.y + this.stanceHeight + this.bobY + breathing * 0.004 - this.fireKick * 0.012;
     _pelvis.copy(this.root)
-      .addScaledVector(right, sway)
+      .addScaledVector(right, sway + .032 * balance)
       .addScaledVector(fwd, -.137 * crouch)
       .setY(hipY);
     J[RD.PELVIS].copy(_pelvis);
@@ -216,14 +223,14 @@ export class CharacterRig {
     // Head tracks the aim pitch but only partially, like a real shooter who
     // keeps their head more level than their weapon.
     const headLen = BONE_LENGTH[BONE.HEAD];
-    const headPitch = this.pitch * 0.55;
+    const headPitch = this.pitch * .55 + .048 * relaxed * breathing;
     J[RD.HEAD].copy(_neck)
       .addScaledVector(right, -headLen * this.leanSide * .45)
       .addScaledVector(up, headLen * Math.cos(headPitch))
       .addScaledVector(fwd, -headLen * Math.sin(headPitch) * 0.6 + headLen * 0.10);
 
     // Shoulders and hips as offsets from their spine joints, twisted.
-    const shoulderTwist = this.torsoTwist;
+    const shoulderTwist = this.torsoTwist + .034 * balance;
     const hipTwist = -this.torsoTwist * .6 - this.turnLag;
     const roll = (.012 * Math.sin(cycle - .32) * this.strideScale + .026 * this.turnLag)
       * (1 - .6 * this.aimBlend) - .11 * this.leanSide;
@@ -333,7 +340,7 @@ export class CharacterRig {
 
     const refFwd = _refFwd.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
 
-    _headRight.set(-refFwd.z, 0, refFwd.x);
+    _headRight.set(Math.cos(this.yaw + this.scanYaw), 0, -Math.sin(this.yaw + this.scanYaw));
     // Once the body tips over, derive roll from the shoulder and hip lines.
     // The standing yaw alone becomes singular on a face-down landing.
     _shoulders.subVectors(J[RD.SHOULDER_R], J[RD.SHOULDER_L]).normalize();

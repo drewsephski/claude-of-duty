@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
-import { Mesh, PerspectiveCamera, Scene, Vector3 } from 'three';
+import { BoxGeometry, Mesh, OrthographicCamera, PerspectiveCamera, Scene, Vector3 } from 'three';
+import { installStaticCulling } from '../src/world/StaticVisibility.js';
 import { ShadowSystem } from '../src/render/ShadowSystem.js';
 
 test('close shadows update every frame and camera cuts refresh all cascades', () => {
@@ -49,6 +50,9 @@ test('distant shadow hulls replace only static detail and stay out of the camera
   shop.userData.nearShadow = true;
   floor.userData.noShadow = true;
   scene.add(hull, shop, character, floor);
+  const full = character.geometry;
+  const proxy = character.userData.shadowProxy = full.clone();
+  const poses = [];
   const original = scene.children.map(mesh => mesh.material);
   const visible = () => scene.children.map(mesh => mesh.visible);
   const passes = [];
@@ -58,12 +62,15 @@ test('distant shadow hulls replace only static detail and stay out of the camera
     setRenderTarget() {},
     setClearColor() {},
     clear() {},
-    render() { passes.push(visible()); }
+    render() { passes.push(visible()); poses.push(character.geometry); }
   };
   const shadows = new ShadowSystem(renderer, { cascades: 4, resolution: 1024 });
   const sun = new Vector3(1, 1, .5).normalize();
   shadows.update(new PerspectiveCamera(70, 16 / 9, .1, 200), sun);
   shadows.render(scene, sun);
+  expect(poses[0]).toBe(full);
+  expect(poses.at(-1)).toBe(proxy);
+  expect(character.geometry).toBe(full);
   expect(passes[0]).toEqual([false, true, true, false]);
   expect(passes.at(-1)).toEqual([true, false, true, false]);
   expect(visible()).toEqual([false, true, true, true]);
@@ -108,4 +115,22 @@ test('native shadows simplify buildings while preserving nearby leaf cutouts', (
   expect(passes[0]).toEqual([true, false, true]);
   shadows.dispose();
   canopyDepth.dispose();
+});
+
+test('a cell outside the eye can still cast into the sun camera', () => {
+  const scene = new Scene();
+  const eye = new PerspectiveCamera(60, 1, .1, 100);
+  const sun = new OrthographicCamera(-20, 20, 20, -20, .1, 100);
+  const wall = new Mesh(new BoxGeometry(1, 20, 1).translate(12, 0, -10));
+  const disabled = new Mesh(wall.geometry);
+  disabled.visible = false;
+  scene.add(wall, disabled);
+  installStaticCulling(scene, [wall, disabled]);
+  for (const camera of [eye, sun, eye]) {
+    scene.onBeforeRender(null, scene, camera);
+    expect(wall.visible).toBe(camera === sun);
+    scene.onAfterRender();
+    expect(wall.visible).toBe(true);
+    expect(disabled.visible).toBe(false);
+  }
 });

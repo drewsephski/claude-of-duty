@@ -51,6 +51,7 @@ export class Agent {
     this.bvh = bvh;
     this.rng = rng;
     this.skill = skill;
+    this.inexperience = THREE.MathUtils.clamp((.42 - skill) / .3, 0, 1);
     this.squad = squad;
 
     this.state = AI_STATE.IDLE;
@@ -739,7 +740,10 @@ export class Agent {
       this._fire(ctx);
       this.fireTimer = 0.0857;              // 700 rpm
       this.burstLeft--;
-      if (this.burstLeft <= 0) this.burstCooldown = lerpSkill(SKILL.interBurst, s) * (0.7 + this.rng.next() * 0.6);
+      if (this.burstLeft <= 0) {
+        const pause = lerpSkill(SKILL.interBurst, s) + .46 * this.inexperience;
+        this.burstCooldown = pause * (.7 + this.rng.next() * .6);
+      }
     }
   }
 
@@ -753,7 +757,8 @@ export class Agent {
     // moving. The direction already includes the aim jitter above.
     const s = this.skill;
     const moving = this.controller.velocity.lengthSq() > 1.2 ? 1.6 : 1.0;
-    const spread = (0.010 + 0.020 * (1 - s)) * moving / (1 + this.trackTime);
+    // Less experienced shooters retain some dispersion even on a long peek.
+    const spread = ((.010 + .020 * (1 - s)) / (1 + this.trackTime) + .012 * this.inexperience) * moving;
     _fireDir.x += (this.rng.next() * 2 - 1) * spread;
     _fireDir.y += (this.rng.next() * 2 - 1) * spread * 0.8;
     _fireDir.z += (this.rng.next() * 2 - 1) * spread;
@@ -789,7 +794,7 @@ export class Agent {
 
   /** Called when this agent first acquires a target, to add reaction delay. */
   triggerReaction() {
-    this.reactionTimer = lerpSkill(SKILL.reactionTime, this.skill) * (0.7 + this.rng.next() * 0.7);
+    this.reactionTimer = (lerpSkill(SKILL.reactionTime, this.skill) + .32 * this.inexperience) * (0.7 + this.rng.next() * 0.7);
   }
 
   _desiredMove = new THREE.Vector3();

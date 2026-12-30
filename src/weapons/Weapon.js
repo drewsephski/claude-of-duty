@@ -119,8 +119,15 @@ export class Weapon {
     const dur = this._reloadTotal;
     this.vm.startAction('reload', dur, (t, p, r, vm) => {
       // Raise the receiver and roll the magazine well toward the support hand.
-      const lift = Math.sin(Math.min(t * 3.6, Math.PI));
-      const roll = Math.sin(t * Math.PI);
+      const { smoothstep } = THREE.MathUtils;
+      const lift = smoothstep(t, 0, .22) * (1 - smoothstep(t, .67, .97));
+      const roll = smoothstep(t, .03, .31) * (1 - smoothstep(t, .56, .94));
+      // The loading hand pushes up against the receiver as the catch
+      // engages, then the shoulder absorbs the motion.
+      const seat = smoothstep(t, MAG_IN - .055, MAG_IN) * (1 - smoothstep(t, MAG_IN, MAG_IN + .10));
+      p.y += .014 * seat;
+      r.x -= .043 * seat;
+      r.z += .032 * seat;
       p.x -= 0.05 * lift;
       p.y += 0.068 * lift;
       p.z += 0.03 * lift;

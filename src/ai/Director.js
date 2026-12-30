@@ -31,6 +31,7 @@ export class Director {
     this.teams = { A: [], B: [] };
     this.player = null;
     this.towers = false;
+    this.duel = null;
     this._senseCursor = 0;
     this._respawnQueue = [];
     this.respawnDelay = 5.5;
@@ -76,7 +77,7 @@ export class Director {
     character.onNearMiss = (info) => agent.onNearMiss(info);
     character.onKilled = (info) => {
       agent._setState(AI_STATE.DEAD);
-      this._respawnQueue.push({ agent, time: this.respawnDelay });
+      this._respawnQueue.push({ agent, time: this.duel ? 3 : this.respawnDelay });
       this.onAgentKilled?.(agent, info);
     };
 
@@ -124,6 +125,10 @@ export class Director {
    */
   respawn(agent, initial = false) {
     if (this.towers) return deployMarksman(agent, initial);
+    if (this.duel) {
+      const p = this.duel.spawn(this.rng, initial ? null : this.player);
+      return agent.spawn(p, Math.atan2(p.x, p.z - this.duel.center));
+    }
     const team = agent.character.team;
     const enemies = this._enemiesOf(team);
 

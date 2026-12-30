@@ -43,10 +43,16 @@ export class Radar {
     this.canvas = el.querySelector('canvas');
     this.status = el.querySelector('span');
     this.ctx = this.canvas.getContext('2d');
-    this.nav = nav;
-    this.map = drawDistrict(nav);
+    this.setMap(nav);
     this.contacts = new Map();
     this.reset();
+  }
+
+  setMap(nav, duel = false) {
+    this.duel = duel;
+    if (nav === this.nav) return;
+    this.nav = nav;
+    this.map = drawDistrict(nav);
   }
 
   reset() {
@@ -71,13 +77,14 @@ export class Radar {
       for (const c of enemies) if (c.alive) this.ping(c.id, c.position, time);
       this.nextSweep = time + SWEEP;
     }
-    const label = active ? 'RECON  ' + Math.ceil(this.reconUntil - time) + 's' : towers ? 'OVERWATCH' : 'SUQ AL-RIMAL';
+    const area = towers ? 'OVERWATCH' : this.duel ? '1V1 DUEL' : 'SUQ AL-RIMAL';
+    const label = active ? 'RECON  ' + Math.ceil(this.reconUntil - time) + 's' : area;
     if (this.status.textContent !== label) {
       this.status.textContent = label;
       this.el.classList.toggle('active', active);
     }
     const ctx = this.ctx;
-    const zoom = RADIUS / (towers ? 88 : RANGE);
+    const zoom = RADIUS / (towers ? 88 : this.duel ? 23 : RANGE);
     const { x, z } = player.position;
     const px = this.canvas.width / (2 * RADIUS);
     ctx.setTransform(px, 0, 0, px, this.canvas.width / 2, this.canvas.height / 2);

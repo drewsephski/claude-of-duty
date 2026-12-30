@@ -163,6 +163,9 @@ async function combatSample(page, dynamic, sweep = false) {
         p50: durations[frames / 2], p95: durations[Math.floor(frames * .95)],
         p99: durations[Math.floor(frames * .99)], max: durations.at(-1)
       },
+      // A 16.7 ms timestamp on a 60 Hz display can still be one refresh.
+      // Report long gaps separately from the strict per-frame budget.
+      gapsOver25ms: durations.filter(ms => ms > 25).length,
       withinBudget: durations.filter(ms => ms <= 1000 / 60).length,
       scales: [...scales],
       output: [g.graph.width, g.graph.height],

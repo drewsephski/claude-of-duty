@@ -1,3 +1,5 @@
+import { MODES, STREET, TOWERS } from '../game/Modes.js';
+import { matchChoice } from './Controls.js';
 import { COMMAND_KEYS } from '../core/Input.js';
 import { WORDMARK } from './Wordmark.js';
 import { keyLabel } from './KeyLabel.js';
@@ -9,17 +11,18 @@ import './loadout.css';
 export const DIFFICULTIES = ['recruit', 'regular', 'veteran', 'elite'];
 export const TIMES = ['dawn', 'morning', 'day', 'sunset', 'night'];
 const DEVICES = ['mouse', 'trackpad', 'keyboard'];
-const MODES = [
-  ['Street battle', '30 kills  ·  10 min', 'Take on six bots solo in the market.', 'M3 25V11L12 6V25H3ZM12 11L22 4L29 8V25H12M18 25V17H23V25M6 14H9M6 19H9M18 11H21M24 11H26'],
-  ['Sniper towers', '12 kills  ·  5 min', 'Duel three AI snipers. Duck when scopes flash.', 'M4 7H28L24 15H8L4 7ZM8 15H24M11 15L7 29M21 15L25 29M10 17L24 28M22 17L8 28M16 7V2M10 10H22']
-];
+const BRIEFINGS = {
+  street: ['Take on six bots in the market.', 'M3 25V11L12 6V25H3ZM12 11L22 4L29 8V25H12M18 25V17H23V25M6 14H9M6 19H9M18 11H21M24 11H26'],
+  towers: ['Face three snipers. Duck when scopes flash.', 'M4 7H28L24 15H8L4 7ZM8 15H24M11 15L7 29M21 15L25 29M10 17L24 28M22 17L8 28M16 7V2M10 10H22'],
+  duel: ['Face one AI rival in the bazaar.', 'M2 25V21Q2 17 8 17T14 21V25ZM18 25V21Q18 17 24 17T30 21V25ZM12 10A4 4 0 1 1 4 10A4 4 0 1 1 12 10ZM28 10A4 4 0 1 1 20 10A4 4 0 1 1 28 10ZM16 3V11M16 26V30']
+};
 
 export class Loadout {
   constructor(el, { renderer, albedo, audio, deploy, settings, changeMatch }) {
     this.el = el;
     this.audio = audio;
     this.streetWeapon = CARBINE;
-    this.towers = false;
+    this.mode = STREET;
     el.innerHTML = TEMPLATE;
     const q = (s) => el.querySelector(s);
     this.devices = [...el.querySelectorAll('[data-device]')];
@@ -33,22 +36,24 @@ export class Loadout {
       button.querySelector('canvas').getContext('2d').drawImage(image, 0, 0, 392, 160);
       button.onclick = () => this.choose(spec);
     });
-    this.modes.forEach((button, i) => { button.onclick = () => this.setMode(i === 1); });
+    this.modes.forEach((button, i) => { button.onclick = () => this.setMode(MODES[i]); });
     this.devices.forEach((button) => { button.onclick = () => this.setDevice(button.dataset.device); });
     q('.deploy').onclick = deploy;
     q('.options').onclick = () => settings('settings');
     q('.bindings-link').onclick = () => settings('controls');
-    this.selects = [...el.querySelectorAll('select')];
-    for (const select of this.selects) {
-      select.onchange = () => changeMatch(select.name, select.value);
-    }
+    this.choices = [
+      matchChoice('difficulty', 'Difficulty', DIFFICULTIES, changeMatch),
+      matchChoice('timeOfDay', 'Time of day', TIMES, changeMatch)
+    ];
+    q('.match-options').append(...this.choices.map(choice => choice.root));
     this.refresh();
   }
 
+  get towers() { return this.mode === TOWERS; }
   get weapon() { return this.towers ? SNIPER : this.streetWeapon; }
 
-  setMode(towers) {
-    this.towers = towers;
+  setMode(mode) {
+    this.mode = mode;
     this.audio?.playUI('click');
     this.refresh();
   }
@@ -67,7 +72,7 @@ export class Loadout {
   }
 
   handleKey(code) {
-    if (code === 'KeyM') this.setMode(!this.towers);
+    if (code === 'KeyM') this.setMode(MODES[(MODES.indexOf(this.mode) + 1) % MODES.length]);
     else if (code === 'KeyI') this.setDevice(DEVICES[(DEVICES.indexOf(Settings.data.controls) + 1) % DEVICES.length]);
     else if (/^Digit[1-5]$/.test(code)) this.choose(ARSENAL[Number(code[5]) - 1]);
     else return false;
@@ -78,9 +83,9 @@ export class Loadout {
     const q = (s) => this.el.querySelector(s);
     const spec = this.weapon;
     const device = DEVICES.includes(Settings.data.controls) ? Settings.data.controls : 'mouse';
-    for (const select of this.selects) select.value = Settings.data[select.name];
+    for (const choice of this.choices) choice.set(Settings.data[choice.name]);
     this.devices.forEach((b) => b.setAttribute('aria-pressed', b.dataset.device === device));
-    this.modes.forEach((b, i) => b.setAttribute('aria-pressed', this.towers === (i === 1)));
+    this.modes.forEach((b, i) => b.setAttribute('aria-pressed', this.mode === MODES[i]));
     this.guns.forEach((b, i) => {
       b.setAttribute('aria-pressed', spec === ARSENAL[i]);
       b.disabled = this.towers && spec !== ARSENAL[i];
@@ -126,19 +131,16 @@ export class Loadout {
 const TEMPLATE = `
 <header>
   <h1><span>CLAUDE OF DUTY</span>${WORDMARK}</h1>
-  <div class="match-options">
-    <label>Difficulty<select name="difficulty">${DIFFICULTIES.map((v) => `<option>${v}</option>`).join('')}</select></label>
-    <label>Time of day<select name="timeOfDay">${TIMES.map((v) => `<option>${v}</option>`).join('')}</select></label>
-  </div>
+  <div class="match-options"></div>
   <button class="bindings-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="1" y="5" width="22" height="14" rx="2"/><path d="M5 9h2m2 0h2m2 0h2m2 0h2M5 12h2m2 0h2m2 0h2m2 0h2M8 15h8"/></svg> Controls</button>
   <button class="options"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 6H7M11 6H22M2 12H14M18 12H22M2 18H5M9 18H22"/><circle cx="9" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="7" cy="18" r="2"/></svg> Settings <kbd>O</kbd></button>
 </header>
 <div class="briefing">
   <section class="missions">
     <h2>Game mode <kbd>M</kbd></h2>
-    ${MODES.map(([name, limit, desc, icon], i) => `<button data-mode="${i}">
-      <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.7"><path d="${icon}"/></svg>
-      <span><b>${name}</b><small>${limit}</small><span class="description">${desc}</span></span>
+    ${MODES.map(({ id, title, score, minutes }, i) => `<button data-mode="${i}">
+      <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.7"><path d="${BRIEFINGS[id][1]}"/></svg>
+      <span><b>${title}</b><small>${score} kills  ·  ${minutes} min</small><span class="description">${BRIEFINGS[id][0]}</span></span>
     </button>`).join('')}
   </section>
   <section class="showcase" aria-live="polite">

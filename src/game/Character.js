@@ -93,6 +93,7 @@ export class Character {
     if (shadowSystem) {
       this.shadowMaterial = shadowSystem.createSkinnedMaterial(this.material.uniforms.uBones);
       this.mesh.userData.shadowMaterial = this.shadowMaterial;
+      this.mesh.userData.shadowProxy = this.models.far;
     }
   }
 

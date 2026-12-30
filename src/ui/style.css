@@ -468,7 +468,7 @@ html, body {
 .panel .body {
   padding: 24px clamp(15px, 4vw, 28px);
   overflow: auto; overscroll-behavior: contain;
-  scrollbar-color: #595958 transparent;
+  scrollbar-width: thin; scrollbar-color: #776556 transparent;
 }
 .panel .group { margin-bottom: 22px; }
 .panel .group-title {
@@ -504,22 +504,23 @@ html, body {
   font-variant-numeric: tabular-nums;
 }
 
-input[type="range"] {
-  -webkit-appearance: none; appearance: none;
-  width: 150px; height: 2px; background: rgba(255, 255, 255, 0.18);
-  outline: none; cursor: pointer;
+.setting-slider {
+  position: relative; width: 150px; height: 28px; touch-action: none; cursor: pointer;
 }
-input[type="range"]::-webkit-slider-thumb {
-  -webkit-appearance: none; appearance: none;
-  width: 11px; height: 11px; border-radius: 50%;
-  background: var(--ink); cursor: pointer;
-  transition: background 120ms, transform 120ms;
+.setting-slider::before {
+  content: ''; position: absolute; inset: 12px 0;
+  background: linear-gradient(to right, var(--accent) var(--fill), #ffffff27 var(--fill));
 }
-input[type="range"]::-webkit-slider-thumb:hover { background: var(--accent); transform: scale(1.2); }
-input[type="range"]::-moz-range-thumb {
-  width: 11px; height: 11px; border: 0; border-radius: 50%;
-  background: var(--ink); cursor: pointer;
+.setting-slider::after {
+  content: ''; position: absolute; top: 6px; height: 16px; width: 8px;
+  left: clamp(0px, var(--fill) - 4px, 100% - 8px);
+  background: #ffefe3; box-shadow: 0 1px 4px #0009;
 }
+.setting-slider:hover::after, .setting-slider:focus-visible::after { background: var(--accent-soft); }
+.setting-slider:focus-visible { outline: 2px solid white; outline-offset: 3px; }
+#menu { scrollbar-width: thin; scrollbar-color: #776556 transparent; }
+.panel .body::-webkit-scrollbar, #menu::-webkit-scrollbar { width: 6px; }
+.panel .body::-webkit-scrollbar-thumb, #menu::-webkit-scrollbar-thumb { background: #776556; }
 
 .seg { display: flex; border: 1px solid var(--line); }
 .seg button {
@@ -569,7 +570,7 @@ input[type="range"]::-moz-range-thumb {
   .setting { grid-template-columns: 1fr; gap: 10px; padding-block: 10px; }
   .setting .seg { flex-wrap: wrap; }
   .setting .seg button { flex: auto; }
-  .setting input[type="range"] { width: 100%; }
+  .setting .setting-slider { width: 100%; }
 }
 
 /* --- match end / scoreboard table */
