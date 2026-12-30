@@ -81,6 +81,10 @@ precision highp float;
 uniform vec3 uCameraPos;
 uniform vec3 uSightAxis;
 uniform vec3 uSightOrigin;
+uniform vec3 uSunDirection;
+uniform vec3 uSunColor;
+uniform vec3 uHorizonColor;
+uniform vec3 uZenithColor;
 uniform vec3 uTint;
 uniform float uWindowRadius;
 in vec3 vWorldPos;
@@ -104,9 +108,17 @@ void main(){
   tint += rim * mix(vec3(.04,.31,.36), vec3(.58,.26,.07), coat);
   float alpha = clamp(0.10 + coat * 0.55 + edge * 0.45, 0.0, 0.92);
 
-  // faint concentric wipe marks so the lens is not perfectly clean
-  float smudge = sin(r * 28.0 + c.x * 6.0) * 0.5 + 0.5;
-  tint += vec3(0.05) * smudge * coat;
+  // A slightly convex, coated window. Reflect the sky behind the
+  // shooter and restrict the sun glint to the periphery of the optic.
+  vec3 axisPoint = uSightOrigin + uSightAxis * dot(vWorldPos - uSightOrigin, uSightAxis);
+  vec3 normal = normalize(-uSightAxis + (vWorldPos - axisPoint) * 9.);
+  vec3 reflection = reflect(ray, normal);
+  float sky = smoothstep(-.07, .13, reflection.y);
+  vec3 env = mix(uHorizonColor, uZenithColor, max(0., reflection.y));
+  float glint = pow(max(0., dot(reflection, uSunDirection)), 460.);
+  tint += env * vec3(.065,.20,.25) * sky * (.18 + rim + coat);
+  tint += uSunColor * vec3(.15,.093,.032) * glint * smoothstep(.36,.89,r);
+  alpha *= .64 + .36 * smoothstep(.20,.74,r);
 
   outColor = vec4(tint, alpha);
 }

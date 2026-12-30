@@ -158,7 +158,7 @@ export class Game {
     try {
       this.renderer = new THREE.WebGLRenderer({
         canvas: this.canvas, antialias: false, alpha: false, stencil: false,
-        depth: true, powerPreference: 'high-performance', preserveDrawingBuffer: false
+        depth: false, powerPreference: 'high-performance', preserveDrawingBuffer: false
       });
     } catch (err) {
       throw new Error(describeContextFailure(creationError) || err.message);
@@ -209,6 +209,7 @@ export class Game {
     this.factory = new MaterialFactory(this.graph.lightUniforms, this.materialLibrary);
 
     await loading.step(0.32, 'Generating district');
+    this.factory.setForward(this.graph.forward);
     this.world = new World(this.factory).build(WORLD_SEED);
 
     await loading.step(0.50, 'Baking navigation');
@@ -251,7 +252,7 @@ export class Game {
     this.grenades = new GrenadeController({
       player: this.player, audio: this.audio,
       onThrow: (origin, velocity) => {
-        this.online?.room.send({ type: 'grenade', life: this.online.localLife, p: origin.toArray(), v: velocity.toArray() });
+        this.online?.throwGrenade(origin, velocity);
         this.combat.throwGrenade({
           position: origin, velocity, owner: this.playerTarget, team: this.player.team
         });
@@ -381,18 +382,18 @@ export class Game {
 
   _wireCallbacks() {
     // ---- combat feedback into the HUD and audio
-    this.combat.onHitConfirm = ({ target, zone, damage, killed, position }) => {
+    this.combat.onHitConfirm = ({ target, zone, damage, killed, position, shot = this.weapon.totalShots }) => {
       // Resolve a shotgun blast as one hit per target. Avoid firing nine
       // audio cues or stacking damage labels over the same target.
-      const prior = this._pendingHits.find(h => h.target === target && h.shot === this.weapon.totalShots);
+      const prior = this._pendingHits.find(h => h.target === target && h.shot === shot);
       if (prior) {
         prior.damage += damage;
         prior.headshot ||= zone === 'head';
         prior.killed ||= killed;
       } else {
-        this._pendingHits.push({ target, position, damage, killed, headshot: zone === 'head', shot: this.weapon.totalShots });
+        this._pendingHits.push({ target, position, damage, killed, headshot: zone === 'head', shot });
       }
-      this.match.registerHit(0);
+      this.match.registerHit(0, shot);
     };
     this.director.onAgentFire = (id, position) => {
       this.match.registerShot(id);
@@ -540,8 +541,8 @@ export class Game {
     });
 
     this.input.requestLock();
-    if (room) this.hud.announce('Friend duel', 'First to 7  ·  5 minutes');
-    else if (towers) this.hud.announce('Sniper towers', 'First to 12  ·  Crouch to take cover');
+    if (room) return; // OnlineDuel presents the synchronized loadout countdown.
+    if (towers) this.hud.announce('Sniper towers', 'First to 12  ·  Crouch to take cover');
     else if (mode === DUEL) this.hud.announce(mode.title, 'First to ' + mode.score + '  ·  ' + mode.minutes + ' minutes');
     else this.hud.announce('Suq Al-Rimal', Settings.data.showRadar ? 'First to 30  ·  3 kills in one life for recon' : 'First to 30');
   }
@@ -825,7 +826,9 @@ export class Game {
       if (this.state === 'playing' && !this.online?.remotePaused) character.interpolatePose(alpha);
       character.selectDetail(this.camera);
     }
+    if (this.state === 'playing' && !this.online?.remotePaused) this.online?.present(alpha);
     this.footContacts.update(this.director.characters);
+    this.factory.setForward(this.graph.forward);
     this.graph.render(
       this.camera, this.vmCamera,
       {

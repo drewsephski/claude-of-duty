@@ -31,6 +31,28 @@
 .friends .privacy { font-size: 12px; color: #9ea9ad; }
 #friend-state { position: absolute; left: 50%; top: 27%; transform: translateX(-50%); font: 700 16px var(--mono); letter-spacing: .05em; background: #0c131bec; color: #fff; padding: 12px 20px; text-align: center; }
 #friend-state:empty { display: none; }
+#friend-state[data-loadout] {
+  top: 19%; width: min(90%, 400px); padding: 15px 0; text-transform: uppercase;
+  font: 800 21px var(--sans); letter-spacing: .06em;
+  background: linear-gradient(90deg, transparent, #081219ed 18% 82%, transparent);
+}
+#friend-state[data-loadout]::before {
+  content: attr(data-loadout); display: block; font: 700 12px var(--mono);
+  white-space: pre; color: #edf6f6; letter-spacing: .04em; margin-bottom: 7px;
+}
+#friend-state[data-loadout]::after {
+  content: ''; position: absolute; inset: auto 12% 0; height: 2px;
+  background: linear-gradient(90deg, transparent, #90efeb 28% 47%, transparent 48% 52%, #ff9b70 53% 72%, transparent);
+}
+#friend-protection {
+  position: absolute; left: 50%; bottom: 21%; transform: translateX(-50%);
+  background: #081219de; color: #a3f8ef; padding: 7px 12px;
+  white-space: nowrap; text-transform: uppercase; font: 700 11px var(--mono); letter-spacing: .07em;
+}
+#friend-protection::after {
+  content: ''; position: absolute; inset: auto 0 0; height: 2px;
+  background: currentColor; transform: scaleX(var(--remaining, 1)); transform-origin: left;
+}
 @media(max-width: 850px) { .loadout .missions .play-friend { font-size: 10px; padding: 6px; } .loadout .missions .play-friend svg { display: none; } }
 .menu-item[hidden] { display: none; }
 .friends .room-code { color: #dbe6e8; font: 13px var(--mono); margin-top: 12px; user-select: text; }

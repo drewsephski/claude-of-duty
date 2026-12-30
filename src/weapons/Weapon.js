@@ -42,6 +42,7 @@ export class Weapon {
     this.owner = owner;
     this.onFire = null;
     this.onRound = null;
+    this.aimCamera = null;
     this.combat = combat;
 
     this.equip(CARBINE);
@@ -255,9 +256,9 @@ export class Weapon {
     const origin = this.player.aimOrigin(_origin);
     for (let i = 0; i < this.spec.pellets; i++) {
       const direction = this._shotDirection();
-      this.onRound?.(origin, direction, i);
+      const history = this.onRound?.(origin, direction, i);
       this.combat.fireBullet({
-        origin, direction, owner: this.owner,
+        origin, direction, history, owner: this.owner,
         team: this.player.team, damage: this.spec.damage, spec: this.spec,
         muzzle: this.vm.muzzleWorld, viewModel: this.vm, firstPerson: true
       });
@@ -299,7 +300,11 @@ export class Weapon {
   }
 
   _shotDirection() {
-    const dir = this.player.forward(_dir);
+    // In duels trace from the last presented camera, including the
+    // visible breathing and recoil offsets, before adding weapon spread.
+    const dir = this.aimCamera
+      ? _dir.set(0, 0, -1).applyQuaternion(this.aimCamera.quaternion)
+      : this.player.forward(_dir);
     const spread = this.currentSpread();
     if (spread > 1e-5) {
       // uniform disc in the aim plane, not a gaussian: the cone edge is a real limit

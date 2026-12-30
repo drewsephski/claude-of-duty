@@ -71,6 +71,7 @@ export class RenderGraph {
     this.jitter = new THREE.Vector4();
 
     this.lut = createGradingLUT();
+    this.noise = noiseTexture();
 
     // ---- shared lighting uniforms, referenced by every scene material
     this.lightUniforms = {
@@ -82,6 +83,7 @@ export class RenderGraph {
       uZenithColor: { value: new THREE.Vector3(0.25, 0.45, 0.85) },
       uGroundColor: { value: new THREE.Vector3(0.25, 0.22, 0.18) },
       uCloudShadowStrength: { value: 0.45 },
+      uNoise: { value: this.noise },
       uCloudShadowOffset: { value: this.sky.cloudShadowOffset },
       uTime: { value: 0 },
       uShadowMap: { value: this.shadows.target.texture },
@@ -183,6 +185,7 @@ export class RenderGraph {
     });
 
     this.compositePass = new FullscreenPass(COMPOSITE_FRAG, {
+      uNoise: { value: this.noise },
       uEdgeFilter: { value: false },
       uColor: { value: null }, uBloom: { value: null }, uExposure: { value: null },
       uLut: { value: this.lut.texture }, uResolution: { value: new THREE.Vector2() },
@@ -411,6 +414,11 @@ export class RenderGraph {
     u.uPointLightCount.value = n;
   }
 
+  get forward() {
+    const q = this.quality;
+    return !!q.forward && !q.taa && !q.aoEnabled && q.motionBlur === 'off' && !this.debugView;
+  }
+
   applyJitter(camera) {
     const [jx, jy] = HALTON[this.frameIndex % HALTON.length];
     this.jitter.set(
@@ -448,7 +456,7 @@ export class RenderGraph {
 
     // A single colour attachment avoids four full-resolution writes and
     // a combine pass. Debug views and motion blur need the full G-buffer.
-    const forward = !!q.forward && !q.taa && !q.aoEnabled && q.motionBlur === 'off' && !this.debugView;
+    const forward = this.forward;
     u.uForward.value = forward;
     if (q.taa) this.applyJitter(camera);
     else this.jitter.set(0, 0, 0, 0);
@@ -702,6 +710,7 @@ export class RenderGraph {
     this.shadows.dispose();
     this.sky.dispose();
     this.lut.texture.dispose();
+    this.noise.dispose();
     for (const p of [
       this.combinePass, this.gtaoPass, this.aoBlurPass, this.aoTemporalPass, this.taaPass,
       this.tileMaxPass, this.tileDilatePass, this.motionBlurPass, this.bloomPrefilterPass,
@@ -709,6 +718,22 @@ export class RenderGraph {
       this.exposurePass, this.compositePass, this.debugPass
     ]) p.dispose();
   }
+}
+
+// Shared 64 KiB tile for moving cloud shadows, film grain and dithering.
+// The three independent channels replace repeated full-screen hash work.
+function noiseTexture() {
+  const data = new Uint8Array(128 * 128 * 4);
+  let state = 7149;
+  for (let i = 0; i < data.length; i++) {
+    state = (Math.imul(1664525, state) + 1013904223) >>> 0;
+    data[i] = state >>> 24;
+  }
+  const texture = new THREE.DataTexture(data, 128, 128);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.minFilter = texture.magFilter = THREE.LinearFilter;
+  texture.needsUpdate = true;
+  return texture;
 }
 
 let _white = null, _black = null;

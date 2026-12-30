@@ -199,6 +199,10 @@ export class ViewModel {
       uniforms: {
         uCameraPos: { value: new THREE.Vector3() },
         uSightAxis: { value: new THREE.Vector3(0, 0, -1) },
+        uSunDirection: this.factory.lightUniforms.uSunDirection,
+        uSunColor: this.factory.lightUniforms.uSunColor,
+        uHorizonColor: this.factory.lightUniforms.uHorizonColor,
+        uZenithColor: this.factory.lightUniforms.uZenithColor,
         uTint: { value: new THREE.Vector3(0.24, 0.34, 0.46) },
         uWindowRadius: { value: 0.0142 },
         uSightOrigin: { value: new THREE.Vector3() }

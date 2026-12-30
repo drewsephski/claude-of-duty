@@ -513,6 +513,7 @@ void main(){
 
 export const COMPOSITE_FRAG = /* glsl */`
 uniform bool uEdgeFilter;
+uniform sampler2D uNoise;
 ${GLSL_NOISE}
 uniform sampler2D uColor;
 uniform sampler2D uBloom;
@@ -610,8 +611,10 @@ void main(){
   float vig = 1.0 - uVignette * smoothstep(0.12, 0.78, r2);
   col *= vig;
 
+  ivec2 offset = ivec2(fract(uTime * vec2(17.71, 31.43)) * 128.);
+  vec3 noise = texelFetch(uNoise, (ivec2(gl_FragCoord.xy) + offset) & 127, 0).rgb;
   if(uGrain > 0.001){
-    float n = hash12(gl_FragCoord.xy + fract(uTime)*311.7) - 0.5;
+    float n = noise.r - .5;
     col += n * uGrain * 0.035 * (1.0 - luma(col)*0.6);
   }
 
@@ -625,9 +628,7 @@ void main(){
   // triangular distribution, which decorrelates the error from the signal
   // instead of just adding noise to it. Below perception on its own, and TAA
   // averages what little is left.
-  float d1 = hash12(gl_FragCoord.xy + fract(uTime) * 173.3);
-  float d2 = hash12(gl_FragCoord.xy + 57.31 + fract(uTime) * 419.7);
-  col += (d1 - d2) / 255.0;
+  col += (noise.g - noise.b) / 255.;
 
   outColor = vec4(max(col, vec3(0.0)), 1.0);
 }

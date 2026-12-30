@@ -112,12 +112,16 @@ export class Match {
     if (p) p.shots++;
   }
 
-  registerHit(id) {
+  registerHit(id, shot = undefined) {
     const p = this.players.get(id);
     // Accuracy measures trigger pulls that connected. Pellets and rounds
     // piercing multiple targets each count at most once for the shooter.
-    if (!p || p.lastHitShot === p.shots) return;
-    p.lastHitShot = p.shots;
+    // Reliable confirmations are ordered but may arrive after another
+    // trigger pull. Credit the original shot, including delayed pellets.
+    if (!p) return;
+    const number = shot ?? p.shots;
+    if (!Number.isInteger(number) || number <= p.lastHitShot || number > p.shots) return;
+    p.lastHitShot = number;
     p.hits++;
   }
 

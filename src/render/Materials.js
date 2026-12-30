@@ -14,6 +14,18 @@ export class MaterialFactory {
     this.materials = new Set();
   }
 
+  // Specialize at preset changes so Native does not carry the temporal
+  // varyings, previous bone palette or stochastic tile blend in every draw.
+  setForward(forward) {
+    if (forward === this.forward) return;
+    this.forward = forward;
+    for (const material of this.materials) {
+      if (forward) material.defines.NATIVE_FORWARD = 1;
+      else delete material.defines.NATIVE_FORWARD;
+      material.needsUpdate = true;
+    }
+  }
+
   _addCloseDetail(mat) {
     if (!this.lib.detailRT) return;
     mat.defines.CLOSE_DETAIL = 1;
@@ -28,14 +40,14 @@ export class MaterialFactory {
       uOrmArray: { value: this.lib.orm },
       uPrevModelMatrix: { value: new THREE.Matrix4() },
       uPrevModelValid: { value: 0 },
-      uDetailStrength: { value: 1.0 },
-      uViewmodelLight: { value: 0 }
+      uDetailStrength: { value: 1.0 }
     };
   }
 
   create({ side = THREE.FrontSide, detailStrength = 1.0, name = 'world' } = {}) {
     const mat = new THREE.RawShaderMaterial({
       glslVersion: THREE.GLSL3,
+      defines: this.forward ? { NATIVE_FORWARD: 1 } : {},
       vertexShader: WORLD_VERT,
       fragmentShader: WORLD_FRAG,
       uniforms: this._baseUniforms(),
@@ -69,7 +81,7 @@ export class MaterialFactory {
   createViewmodel(name, prevViewProjection, opts = {}) {
     const mat = this.createDynamic(name, opts);
     mat.uniforms.uPrevViewProjection = { value: prevViewProjection };
-    mat.uniforms.uViewmodelLight.value = 1;
+    mat.defines.VIEWMODEL = 1;
     mat.userData.viewmodel = true;
     this._addCloseDetail(mat);
     return mat;
@@ -83,6 +95,7 @@ export class MaterialFactory {
   createCharacter(prevViewProjection) {
     const mat = new THREE.RawShaderMaterial({
       glslVersion: THREE.GLSL3,
+      defines: this.forward ? { NATIVE_FORWARD: 1 } : {},
       vertexShader: CHARACTER_VERT,
       fragmentShader: CHARACTER_FRAG,
       uniforms: {

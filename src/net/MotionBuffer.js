@@ -47,11 +47,26 @@ export class MotionBuffer {
     const a = frames[0], b = frames[1] ?? a;
     const t = a === b ? 0 : MathUtils.clamp((this.cursor - a.stamp) / (b.stamp - a.stamp), 0, 1);
     this.position.fromArray(a.p).lerp(end.fromArray(b.p), t);
+    // Match velocity at packet boundaries when possible. Monotone tangents
+    // prevent a wall stop or sudden reversal from overshooting either sample.
+    if (a !== b && a.v && b.v && b.stamp - a.stamp <= .1) {
+      for (let i = 0; i < 3; i++) {
+        const distance = b.p[i] - a.p[i];
+        if (Math.abs(distance) < 1e-5) continue;
+        const scale = (b.stamp - a.stamp) / distance;
+        const start = MathUtils.clamp(a.v[i] * scale, 0, 2);
+        const finish = MathUtils.clamp(b.v[i] * scale, 0, 2);
+        const blend = t + t * (1 - t) * ((1 - t) * (start - 1) - t * (finish - 1));
+        this.position.setComponent(i, a.p[i] + distance * blend);
+      }
+    }
     const turn = b.yaw - a.yaw;
     this.yaw = a.yaw + Math.atan2(Math.sin(turn), Math.cos(turn)) * t;
     this.pitch = MathUtils.lerp(a.pitch, b.pitch, t);
     this.lean = MathUtils.lerp(a.lean, b.lean, t);
     this.crouch = a.crouch;
+    this.sliding = a.sliding === true;
+    this.sprinting = a.sprinting === true;
     this.aiming = a.aiming;
     this.grounded = a.grounded;
     this.surface = a.surface;

@@ -26,15 +26,22 @@ After the round, select **Rematch** on both screens to play again.
 Friend duels use daylight, a five-minute clock and a seven-kill limit. No bots
 join the arena. The host resolves hits, damage, respawns and the result.
 The number under the radar shows round-trip latency in milliseconds.
+The opening countdown shows both weapons. A bar shows the 1.25 seconds of
+protection after each spawn. Firing or throwing a grenade ends it early.
 
 Both players need the same game version. The game sends up to 40 movement
 updates per second over a separate unordered WebRTC channel when available.
-The receiver interpolates between timestamped poses, adjusts the delay to
-packet jitter and holds the last position if updates stop. Shots, damage
-and scores stay on the reliable channel. For a guest's shot, the host
-checks its own hitboxes at the time the guest saw, limited to the current
-life and at most 200 ms of history. Each player's chosen weapon, leaning,
-reloads and footsteps are visible or audible to the other player.
+The receiver uses velocity to smooth movement between timestamped positions.
+It adjusts the delay to packet jitter and holds the last position if updates
+stop. Shots, damage and scores stay on the reliable channel. Sprinting,
+sliding, jumping and landing affect the visible stance and foot placement.
+
+Both players aim from their last rendered camera. The host uses 11 animated
+body capsules per player. It tests its own shots against the displayed
+opponent and reconstructs its body for guest shots from the current life,
+interpolating between ticks with at most 200 ms of history. A round can pass
+through a target but only damages that target once. Ordered hit confirmations
+carry the trigger number so delayed hits and shotgun pellets count correctly.
 
 Only use this mode with people you trust. Anyone with an invitation can
 try to join. PeerJS handles signaling for WebRTC, and a direct connection
@@ -150,6 +157,10 @@ See `tests/gameplay.spec.js` for offline and audio checks.
 ### Rendering — `src/render`
 
 The Native preset combines direct and indirect light in the opaque pass.
+Its shaders skip the previous pose and motion vectors. The renderer keeps
+depth on the offscreen scene target and omits it on the final canvas.
+The sun filter compares four depths before blending shadow visibility.
+Windows use local coordinates for recessed blinds and room parallax.
 It uses packed HDR where supported, a three-level bloom chain, a 32-pixel
 exposure meter and spatial edge filtering. The atmospheric scattering
 lookup is refreshed with the sky probe when lighting changes. The sun

@@ -51,6 +51,15 @@ function readMesh(name) {
     for (let i = 0; i < uv.length; i++) uv[i] = (uv[i] - .5) * 24;
   }
   const index = new Uint16Array(bytes.buffer, 4 + count * stride);
+  // Window panes in the four housing kits are quads with a single glass
+  // swatch. Give each its own 0–1 coordinates in the unused negative UV
+  // range so room depth and the reveal follow the actual frame.
+  if (name.startsWith('bay')) {
+    for (let i = 0; i + 3 < count; i += 4) {
+      if (Math.abs(uv[2*i] - .016) > .0001 || Math.abs(uv[2*i+1] - .016) > .0001) break;
+      uv.set([-1,-1, -2,-1, -2,-2, -1,-2], 2*i);
+    }
+  }
   const mesh = { count, positions, normals, uv, joints, visibility, blend, index };
   decoded.set(name, mesh);
   return mesh;
@@ -62,11 +71,12 @@ export function addModel(builder, name, layer, center, size, yaw, tint = [1, 1, 
   const transform = new THREE.Matrix4().makeRotationY(yaw)
     .scale(new THREE.Vector3(...size)).setPosition(...center);
   builder.pushTransform(transform);
-  append(builder, readMesh(name), layer, tint, false);
+  const variation = name.startsWith('bay') ? Math.abs(Math.sin(center[0]*71 + center[1]*43 + center[2]*13)) : 0;
+  append(builder, readMesh(name), layer, tint, false, variation);
   builder.popTransform();
 }
 
-function append(builder, mesh, layer, tint, skinned) {
+function append(builder, mesh, layer, tint, skinned, variation = 0) {
   const start = builder.vertexCount;
   const { positions: p, normals: n, uv, index } = mesh;
   const shaded = [0, 0, 0];
@@ -75,7 +85,7 @@ function append(builder, mesh, layer, tint, skinned) {
     if (skinned) builder.setBone(mesh.joints[i]);
     for (let c = 0; c < 3; c++) shaded[c] = tint[c] * mesh.visibility[i];
     builder._pushVertex(p[j], p[j+1], p[j+2], n[j], n[j+1], n[j+2],
-      uv[i * 2], uv[i * 2 + 1], layer, shaded, .18);
+      uv[i * 2], uv[i * 2 + 1], layer, shaded, uv[i * 2] <= -1 ? variation : .18);
   }
   for (const vertex of index) builder.index.push(vertex + start);
   builder.triangleCount += index.length / 3;

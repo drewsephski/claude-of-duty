@@ -57,6 +57,7 @@ export class Combat {
     this.quality = quality;
     this.rng = new SeededRandom(seed);
     this.indoorFactor = 0;
+    this._struck = new Set();
 
     // Pools are sized for the heaviest preset so switching quality mid-match
     // only moves a budget, never reallocates a GPU buffer.
@@ -112,6 +113,10 @@ export class Combat {
   // ------------------------------------------------------------------ shots
   fireBullet(shot) {
     this.shotsFired++;
+    // A penetrating round can strike the next person, but an arm in
+    // front of a chest must not deal a second hit to the same person.
+    const struck = this._struck;
+    struck.clear();
     const dir = _dir.copy(shot.direction).normalize();
     const origin = _origin.copy(shot.origin);
     // Callers outside the weapon code (the AI, the test harness) fire single
@@ -125,7 +130,7 @@ export class Combat {
     let hitSomething = false;
 
     for (let bounce = 0; bounce <= MAX_BOUNCES; bounce++) {
-      const charHit = this.previewOnly ? null : this._raycastCharacters(origin, dir, maxRange - travelled, shot.owner, shot.history);
+      const charHit = this.previewOnly ? null : this._raycastCharacters(origin, dir, maxRange - travelled, shot.owner, shot.history, struck);
       const worldHit = this.bvh.raycast(origin, dir, maxRange - travelled, this.hit);
 
       const charT = charHit ? charHit.t : Infinity;
@@ -149,6 +154,7 @@ export class Combat {
           : charHit.zone === 'limb' ? spec.limbMultiplier : 1.0;
         const applied = damage * falloff * zoneMul * energy;
 
+        struck.add(charHit.character);
         const killed = charHit.character.applyDamage(applied, {
           source: shot.owner, point: _point, direction: dir, zone: charHit.zone,
           impulse: (spec.zoom ? 6.2 : spec.pellets > 1 ? 4.8 : 3.25) * energy, part: charHit.part
@@ -285,12 +291,15 @@ export class Combat {
     };
   }
 
-  _raycastCharacters(origin, dir, maxDist, exclude, history) {
+  _raycastCharacters(origin, dir, maxDist, exclude, history, struck) {
     let best = null;
     for (const c of this.characters) {
       if (!c.alive || c === exclude || c.spawnProtected || c.hitboxes === undefined) continue;
-      const pose = history && c.isLocal ? history : c;
-      if (c.boundsRadius !== undefined) {
+      if (struck?.has(c)) continue;
+      const pose = history?.target === c ? history : c;
+      // Current bounds cannot reject historical poses. Only one duel
+      // opponent needs the full capsule test.
+      if (pose === c && c.boundsRadius !== undefined) {
         // Quick reject against the bounding sphere before touching the parts.
         // Against `boundsCenter`, not `position`: the latter is the root, on
         // the ground, and a sphere centred there does not contain the chest or
@@ -868,11 +877,14 @@ export function rayCapsule(ro, rd, a, b, radius, maxDist) {
   let C = baba * oaoa - baoa * baoa - radius * radius * baba;
   let h = B * B - A * C;
   if (h >= 0) {
-    const t = (-B - Math.sqrt(h)) / A;
+    // A ray parallel to the axis enters through a cap. A collapsed
+    // segment is a sphere, with the same test.
+    const t = A > 1e-12 ? (-B - Math.sqrt(h)) / A : 0;
     const y = baoa + t * bard;
-    if (y > 0 && y < baba) return t >= 0 && t <= maxDist ? t : null;
+    if (A > 1e-12 && y > 0 && y < baba) return t >= 0 && t <= maxDist ? t : null;
     // caps
-    _oc.copy(y <= 0 ? _oa : _oa.clone().sub(_ba));
+    _oc.copy(_oa);
+    if (A > 1e-12 ? y > 0 : bard < 0) _oc.sub(_ba);
     B = rd.dot(_oc);
     C = _oc.dot(_oc) - radius * radius;
     h = B * B - C;

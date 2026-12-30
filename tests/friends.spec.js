@@ -21,7 +21,12 @@ test('friends connect, trade shots, respawn and leave a private room', async ({ 
       await expect(ready).toBeEnabled({ timeout: 42000 });
       await ready.click();
     });
+    await expect(page.locator('#friend-state')).toHaveAttribute('data-loadout', /MK18.*VS.*VX-9/);
     await both(p => p.waitForFunction(() => window.__game.match.elapsed > 1.5));
+    expect(await page.evaluate(() => {
+      const { history, presented } = window.__game.online;
+      return [history.hitboxes.length, presented.hitboxes.length];
+    })).toEqual([11, 11]);
     const links = await both(p => p.evaluate(() => {
       const { room, rival } = window.__game.online;
       return [room.motion?.readyState, room.motion?.ordered, room.motion?.maxRetransmits, rival.rig.weaponId];
@@ -71,6 +76,13 @@ test('friends connect, trade shots, respawn and leave a private room', async ({ 
     await both(p => p.locator('#board-again').click());
     await both(p => p.waitForFunction(() => window.__game.match.elapsed > .2));
     expect(await both(state)).toEqual([[0,0,0,1], [0,0,0,1]]);
+    // A player cannot keep immunity while attacking on a fresh life.
+    await expect(page.locator('#friend-protection')).toBeVisible();
+    await page.evaluate(() => window.__harness.fire(true));
+    await page.waitForFunction(() => window.__game.weapon.totalShots > 0);
+    await page.evaluate(() => window.__harness.fire(false));
+    await expect(page.locator('#friend-protection')).toBeHidden();
+    await guest.waitForFunction(() => !window.__game.online.rival.spawnProtected);
     await page.keyboard.press('Escape');
     await guest.waitForFunction(() => window.__game.online.remotePaused);
     await page.keyboard.press('q');

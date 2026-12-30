@@ -27,6 +27,25 @@ const HITBOX_DEFS = [
   { name: 'shin_r', bone: BONE.SHIN_R, zone: 'limb', a: RD.KNEE_R, b: RD.FOOT_R, radius: 0.078 }
 ];
 
+// The visible body and the host's first-person rewind use the same anatomy.
+export function createHitboxes() {
+  return HITBOX_DEFS.map((d) => ({
+    name: d.name, zone: d.zone, radius: d.radius,
+    a: new THREE.Vector3(), b: new THREE.Vector3(), def: d
+  }));
+}
+
+export function poseHitboxes(hitboxes, J) {
+  for (const hb of hitboxes) {
+    hb.a.copy(J[hb.def.a]);
+    hb.b.copy(J[hb.def.b]);
+    if (hb.def.extend) {
+      _dir.subVectors(hb.b, hb.a);
+      if (_dir.lengthSq() > 1e-8) hb.b.addScaledVector(_dir.normalize(), hb.def.extend);
+    }
+  }
+}
+
 const _inverse = new THREE.Matrix4();
 const _local = new THREE.Vector3();
 const _geometryCache = new Map();
@@ -71,10 +90,7 @@ export class Character {
     this.ragdoll = new Ragdoll(bvh);
     this.bvh = bvh;
 
-    this.hitboxes = HITBOX_DEFS.map((d) => ({
-      name: d.name, zone: d.zone, radius: d.radius,
-      a: new THREE.Vector3(), b: new THREE.Vector3(), def: d
-    }));
+    this.hitboxes = createHitboxes();
 
     this.variant = variant ?? 0;
     this.models = soldierGeometry(team, this.variant);
@@ -192,6 +208,7 @@ export class Character {
         stance: this.stance,
         aiming: this.aiming,
         peek: control.peek,
+        grounded: control.grounded, sliding: control.sliding, sprinting: control.sprinting,
         reloadPhase: control.reloadPhase
       });
     } else {
@@ -257,15 +274,7 @@ export class Character {
   }
 
   _updateHitboxes() {
-    const J = this.rig.joints;
-    for (const hb of this.hitboxes) {
-      hb.a.copy(J[hb.def.a]);
-      hb.b.copy(J[hb.def.b]);
-      if (hb.def.extend) {
-        _dir.subVectors(hb.b, hb.a);
-        if (_dir.lengthSq() > 1e-8) hb.b.addScaledVector(_dir.normalize(), hb.def.extend);
-      }
-    }
+    poseHitboxes(this.hitboxes, this.rig.joints);
 
     // Bounding sphere for the broad phase, derived from the hitboxes it is
     // meant to bound.

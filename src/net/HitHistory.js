@@ -1,16 +1,21 @@
 import { Vector3 } from 'three';
 
-// Keep a bounded copy of the host's capsules. A guest sends the timestamp
-// it actually saw, never a hit verdict or a replacement target position.
+function snapshot(target, hitboxes) {
+  return {
+    target, stamp: -1, life: -1,
+    hitboxes: hitboxes.map(({ name, zone, radius }) => ({
+      name, zone, radius, a: new Vector3(), b: new Vector3()
+    }))
+  };
+}
+
+// Host-owned capsules. The guest specifies only the time it saw. All
+// interpolations write to scratch so multiple pellets see the same history.
 export class HitHistory {
-  constructor(target) {
-    this.target = target;
-    this.samples = Array.from({ length: 32 }, () => ({
-      stamp: -1, life: -1, position: new Vector3(),
-      hitboxes: target.hitboxes.map(({ name, zone, radius }) => ({
-        name, zone, radius, a: new Vector3(), b: new Vector3()
-      }))
-    }));
+  constructor(target, hitboxes = target.hitboxes, capacity = 32) {
+    this.hitboxes = hitboxes;
+    this.samples = Array.from({ length: capacity }, () => snapshot(target, hitboxes));
+    this.result = snapshot(target, hitboxes);
     this.count = 0;
   }
 
@@ -18,22 +23,46 @@ export class HitHistory {
     const sample = this.samples[this.count++ % this.samples.length];
     sample.stamp = stamp;
     sample.life = life;
-    sample.position.copy(this.target.position);
     for (let i = 0; i < sample.hitboxes.length; i++) {
-      const source = this.target.hitboxes[i];
-      sample.hitboxes[i].a.copy(source.a);
-      sample.hitboxes[i].b.copy(source.b);
+      sample.hitboxes[i].a.copy(this.hitboxes[i].a);
+      sample.hitboxes[i].b.copy(this.hitboxes[i].b);
     }
+  }
+
+  blend(a, b, t) {
+    const out = this.result;
+    out.life = b.life;
+    out.stamp = a.stamp + (b.stamp - a.stamp) * t;
+    for (let i = 0; i < out.hitboxes.length; i++) {
+      out.hitboxes[i].a.lerpVectors(a.hitboxes[i].a, b.hitboxes[i].a, t);
+      out.hitboxes[i].b.lerpVectors(a.hitboxes[i].b, b.hitboxes[i].b, t);
+    }
+    return out;
+  }
+
+  // Same interpolation as the last rendered skeleton. Keep this snapshot
+  // stable while subsequent physics ticks run before another frame appears.
+  present(alpha) {
+    if (!this.count) return null;
+    const n = this.samples.length;
+    const b = this.samples[(this.count - 1) % n];
+    const a = this.count > 1 ? this.samples[(this.count - 2) % n] : b;
+    return this.blend(a.life === b.life ? a : b, b, alpha);
   }
 
   at(stamp, now, life, pingMs) {
     if (!Number.isFinite(stamp) || stamp < 0 || stamp > now) return null;
     const limit = Math.min(.2, .1 + (pingMs ?? 100) / 1000);
     const time = Math.max(now - limit, stamp);
+    let newer = null;
     for (let i = this.count - 1; i >= Math.max(0, this.count - this.samples.length); i--) {
       const sample = this.samples[i % this.samples.length];
       if (sample.life !== life || now - sample.stamp > .21) break;
-      if (sample.stamp <= time + 1 / 240) return sample;
+      if (sample.stamp <= time) {
+        if (!newer || time === sample.stamp) return sample;
+        return this.blend(sample, newer, (time - sample.stamp) / (newer.stamp - sample.stamp));
+      }
+      newer = sample;
     }
     return null;
   }

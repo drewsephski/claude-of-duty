@@ -91,6 +91,7 @@ export class CharacterRig {
     // gait state
     this.cycle = 0;
     this.speed = 0;
+    this.air = this.slide = this.sprint = this.landing = this.fallSpeed = 0;
     this.strideScale = 0;
     this.lean = 0;
     this.leanSide = 0;
@@ -120,10 +121,13 @@ export class CharacterRig {
    * @param opts.pitch      aim pitch
    * @param opts.stance     'stand' | 'crouch' | 'prone'
    * @param {number} [opts.peek] signed fraction of a full lean
+   * @param {boolean} [opts.grounded]
+   * @param {boolean} [opts.sliding]
+   * @param {boolean} [opts.sprinting]
    * @param opts.aiming     weapon shouldered
    * @param {number} [opts.reloadPhase] fraction of reload, or -1
    */
-  update(dt, opts) {
+  update(dt, opts, buildMatrices = true) {
     const vel = opts.velocity;
     const planar = Math.hypot(vel.x, vel.z);
     this.reloadPhase = opts.reloadPhase ?? -1;
@@ -137,7 +141,18 @@ export class CharacterRig {
     this.yaw = opts.yaw;
     this.pitch = damp(this.pitch, opts.pitch, 16, dt);
 
-    const targetHeight = STANCE_HEIGHT[opts.stance] ?? STANCE_HEIGHT.stand;
+    const airborne = opts.grounded === false;
+    this.air = damp(this.air, airborne ? 1 : 0, 16, dt);
+    this.slide = damp(this.slide, opts.sliding ? 1 : 0, 15, dt);
+    this.sprint = damp(this.sprint, opts.sprinting ? 1 : 0, 12, dt);
+    this.landing = damp(this.landing, 0, 12, dt);
+    if (airborne) this.fallSpeed = Math.max(this.fallSpeed, -vel.y);
+    else if (this.fallSpeed) {
+      this.landing = THREE.MathUtils.smoothstep(this.fallSpeed, 1.5, 6);
+      this.fallSpeed = 0;
+    }
+    const targetHeight = (STANCE_HEIGHT[opts.stance] ?? STANCE_HEIGHT.stand)
+      - .17 * this.slide - .22 * this.landing;
     this.stanceHeight = damp(this.stanceHeight, targetHeight, 9, dt);
     this.aimBlend = damp(this.aimBlend, opts.aiming ? 1 : 0.35, 8, dt);
 
@@ -145,8 +160,9 @@ export class CharacterRig {
     // does: doubling speed lengthens the stride more than it quickens it.
     this.strideLength = .83 + Math.min(this.speed, 6) * .135;
     const freq = this.speed > .05 ? this.speed / this.strideLength : 0;
-    this.cycle = (this.cycle + freq * dt) % 1;
-    this.strideScale = damp(this.strideScale, Math.min(planar / 5.2, 1), 7, dt);
+    const gait = (1 - this.air) * (1 - this.slide);
+    this.cycle = (this.cycle + freq * gait * dt) % 1;
+    this.strideScale = damp(this.strideScale, Math.min(planar / 5.2, 1) * gait, 7, dt);
 
     // Body lean into acceleration, and a sideways lean when strafing.
     const fx = -Math.sin(this.yaw), fz = -Math.cos(this.yaw);
@@ -173,7 +189,7 @@ export class CharacterRig {
 
     this.fallen = false;
     this._solvePose(dt, vel);
-    this._buildMatrices();
+    if (buildMatrices) this._buildMatrices();
   }
 
   addRecoil(amount = 1) {
@@ -209,7 +225,7 @@ export class CharacterRig {
     const scan = .27 * Math.sin(this.breathPhase * .83) + .11 * Math.sin(this.breathPhase * 1.51);
     this.scanYaw = damp(this.scanYaw, this.reloadPhase >= 0 ? 0 : relaxed * scan, 12, dt);
     const crouch = 1 - THREE.MathUtils.smoothstep(this.stanceHeight, .55, .86);
-    const spinePitch = this.lean + .10 * this.aimBlend + .28 * crouch - breathing * .009;
+    const spinePitch = this.lean - .43 * this.slide + .11 * this.landing + .10 * this.aimBlend + .28 * crouch - breathing * .009;
     const peek = this.peek;
     const hipY = this.root.y + this.stanceHeight + this.bobY + breathing * 0.004 - this.fireKick * 0.012;
     _pelvis.copy(this.root)
@@ -265,6 +281,16 @@ export class CharacterRig {
       const knee = s === 0 ? J[RD.KNEE_L] : J[RD.KNEE_R];
       const foot = s === 0 ? J[RD.FOOT_L] : J[RD.FOOT_R];
       this.feet[s].place(foot, this, fwd, right, velocity, dt);
+      // Tuck one knee in flight. During a slide lead with the other
+      // boot, keeping both soles close to the surface.
+      if (this.air > .001 || this.slide > .001) {
+        _poleTmp.copy(this.root)
+          .addScaledVector(right, sign * .16)
+          .addScaledVector(fwd, this.slide * (s ? .68 : .39) + this.air * (s ? -.26 : .18));
+        _poleTmp.y += .05 + this.air * (s ? .12 : .24);
+        foot.lerp(_poleTmp, Math.max(this.air, this.slide));
+        this.feet[s].anchor.copy(foot);
+      }
       // Knees point forward and slightly outward.
       _poleTmp.copy(fwd).addScaledVector(right, sign * 0.25).normalize();
       solveIK(hip, foot, legLen, shinLen, _poleTmp, knee);
@@ -293,13 +319,13 @@ export class CharacterRig {
     // Weapon orientation: yaw with the body, pitch with the aim, plus a small
     // muzzle rise from recoil.
     const gunPitch = this.pitch * THREE.MathUtils.lerp(0.55, 1.0, aimed) + this.fireKick * .052 + reload * .38
-      - lowReady * (.29 + .18 * this.strideScale) + .038 * swing;
+      - .12 * this.landing - .1 * this.air - lowReady * (.29 + .18 * this.strideScale) + .038 * swing;
     _aimDir.copy(fwd).multiplyScalar(Math.cos(gunPitch)).addScaledVector(up, Math.sin(gunPitch)).normalize();
-    _aimDir.applyAxisAngle(up, lowReady * (.17 - .46 * this.turnLag) + swing * .095);
+    _aimDir.applyAxisAngle(up, lowReady * (.17 + .31 * this.sprint - .46 * this.turnLag) + swing * .095);
     this._aimDir.copy(_aimDir);
 
     const gunRight = _gunRight.crossVectors(_aimDir, up).normalize();
-    gunRight.applyAxisAngle(_aimDir, reload * .67 + lowReady * .19 + swing * .068);
+    gunRight.applyAxisAngle(_aimDir, reload * .67 + lowReady * .19 + .23 * this.sprint + .25 * this.slide + swing * .068);
     const gunUp = _gunUp.crossVectors(gunRight, _aimDir).normalize();
 
     // Hand anchors in weapon space (matching the viewmodel's grip landmarks).

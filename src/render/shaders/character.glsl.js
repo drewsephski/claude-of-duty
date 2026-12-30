@@ -33,7 +33,11 @@ out vec2 vUv;
 flat out float vLayer;
 out vec3 vTint;
 out float vWear;
+#ifdef NATIVE_FORWARD
+const bool uForward = true;
+#else
 uniform bool uForward;
+#endif
 out vec4 vCurClip;
 out vec4 vPrevClip;
 

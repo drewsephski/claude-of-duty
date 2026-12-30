@@ -4,7 +4,11 @@ import { GLSL_NOISE, GLSL_PACK } from './noise.glsl.js';
 export const GLSL_LIGHTING = /* glsl */`
 ${GLSL_PACK}
 
+#ifdef NATIVE_FORWARD
+const bool uForward = true;
+#else
 uniform bool uForward;
+#endif
 uniform vec3 uSunDirection;
 uniform vec3 uSunColor;
 uniform vec3 uSkySH[9];
@@ -12,6 +16,7 @@ uniform vec3 uHorizonColor;
 uniform vec3 uZenithColor;
 uniform vec3 uGroundColor;
 uniform float uCloudShadowStrength;
+uniform sampler2D uNoise;
 uniform vec2 uCloudShadowOffset;
 uniform float uTime;
 
@@ -59,7 +64,8 @@ vec3 skyProbe(vec3 d){
 float cloudShadow(vec3 worldPos){
   if(uCloudShadowStrength <= 0.001) return 1.0;
   vec2 p = worldPos.xz * 0.0072 + uCloudShadowOffset;
-  float n = uForward ? vnoise(p) : fbm(p, 2, 0.55);
+  vec2 uv = floor(p) + smoothstep(0., 1., fract(p));
+  float n = uForward ? textureLod(uNoise, (uv + .5) / 128., 0.).r : fbm(p, 2, 0.55);
   float s = smoothstep(0.42, 0.68, n);
   return mix(1.0, 1.0 - uCloudShadowStrength, s);
 }
@@ -74,6 +80,19 @@ float sampleCascade(vec3 worldPos, int cascade, float ndl, vec3 normal){
   float bias = (0.00032 + slope * 0.0012) * (1.0 + float(cascade)*1.25);
   float texel = uShadowTexel * (1.0 + float(cascade)*0.35);
 
+#ifdef NATIVE_FORWARD
+  // Compare before filtering. Interpolating depths first creates false
+  // blockers between thin leaves and the wall many metres behind them.
+  vec2 pixel = proj.xy / uShadowTexel - .5;
+  ivec3 base = ivec3(ivec2(floor(pixel)), cascade);
+  vec4 z = vec4(texelFetch(uShadowMap, base, 0).r,
+                texelFetchOffset(uShadowMap, base, 0, ivec2(1,0)).r,
+                texelFetchOffset(uShadowMap, base, 0, ivec2(0,1)).r,
+                texelFetchOffset(uShadowMap, base, 0, ivec2(1,1)).r);
+  vec4 lit = step(vec4(proj.z - bias), z);
+  vec2 f = fract(pixel);
+  return mix(mix(lit.x, lit.y, f.x), mix(lit.z, lit.w, f.x), f.y);
+#else
   // On smaller shadow maps the texels already cover a wider area.
   // A fixed four-tap filter avoids excess blur and per-pixel rotation.
   if (uShadowTexel >= 1. / 1536.) {
@@ -99,6 +118,7 @@ float sampleCascade(vec3 worldPos, int cascade, float ndl, vec3 normal){
     }
   }
   return sum / 9.0;
+#endif
 }
 
 float sunShadow(vec3 worldPos, float viewDepth, float ndl, vec3 normal){
@@ -300,7 +320,11 @@ in float aShelter;
 out float vShelter;
 #endif
 out float vWear;
+#ifdef NATIVE_FORWARD
+const bool uForward = true;
+#else
 uniform bool uForward;
+#endif
 out vec4 vCurClip;
 out vec4 vPrevClip;
 
@@ -411,6 +435,29 @@ vec3 streetReflection(vec3 origin, vec3 ray) {
   }
   return sky;
 }
+
+// Intersect the eye ray with a room behind the pane. Recessed blinds
+// move less than the back wall, so the frame reads in motion.
+vec3 roomLight(vec2 pane, vec3 normal, vec3 view, float seed) {
+  vec3 tangent = vec3(normal.z, 0., -normal.x);
+  vec2 ray = -vec2(dot(view, tangent), view.y) / max(.08, dot(normal, view));
+  vec2 farSide = step(vec2(0.), ray);
+  vec2 hit = abs(farSide - pane) / max(abs(ray), vec2(.0001));
+  float depth = min(.91, min(hit.x, hit.y));
+  vec2 back = pane + depth * ray;
+  float reveal = smoothstep(.0, .16, depth);
+  float wall = mix(.12, .025, smoothstep(.70, .91, depth));
+  float corner = smoothstep(0., .2, min(back.y, 1.-back.y));
+  vec3 light = mix(vec3(.22,.28,.34), vec3(.48,.36,.25), seed);
+  vec2 blind = pane + ray * .043;
+  float slats = .5 + .5 * cos(blind.y * 138.);
+  float lowered = smoothstep(.92 - seed*.77, .94 - seed*.77, blind.y);
+  float shade = mix(wall * (.52 + .48 * corner), .18 + .15 * slats, lowered);
+  vec3 room = light * uHorizonColor * shade * reveal;
+  // A few occupied rooms retain a warm practical light after sundown.
+  float lamp = smoothstep(.8,.9,seed) * (1. - smoothstep(.15,.55,uSunDirection.y));
+  return room + vec3(.36,.17,.063) * lamp * reveal * (1. - .62 * lowered);
+}
 #endif
 uniform sampler2DArray uAlbedoArray;
 uniform sampler2DArray uNormalArray;
@@ -418,7 +465,11 @@ uniform sampler2DArray uOrmArray;
 uniform mat4 viewMatrix;
 uniform vec4 uJitter;
 uniform float uDetailStrength;
-uniform float uViewmodelLight;   // 0 for the world, 1 for the first-person weapon
+#ifdef VIEWMODEL
+const float uViewmodelLight = 1.;
+#else
+const float uViewmodelLight = 0.;
+#endif
 
 in vec3 vWorldPos;
 in vec3 vNormal;
@@ -640,7 +691,17 @@ void main(){
   float splash = (1.0 - smoothstep(0.0, 0.85, vWorldPos.y)) * vertical;
   splash *= 0.55 + macro2 * 0.7;
 #ifdef STREET_CONTACTS
-  if ((layer <= 5. || layer == 18.) && vertical > .3) {
+  // Imported facade kits and fired pottery have broader UV islands
+  // than the street scans. Restore fine aggregate and chipped glaze.
+  bool bay = layer >= 39. && layer <= 43. && vUv.x >= 0.;
+  if ((bay || layer == 29.) && viewDist < 32.) {
+    vec2 detailUV = vec2(vWorldPos.x + vWorldPos.z, vWorldPos.y) * .92;
+    vec3 detail = texture(uNormalArray, vec3(detailUV, 0.)).rgb - .5;
+    float amount = (1. - smoothstep(17.,32.,viewDist)) * (bay ? .54 : .33);
+    nrm.xy += detail.xy * amount;
+    albedo *= 1. + amount * (detail.x - detail.y);
+  }
+  if ((layer <= 5. || layer == 18. || bay) && vertical > .3) {
     // Streaking from roof runoff follows the facade. Reuse the weathered
     // steel scan for long, non-repeating stains and patches of bare lime.
     float along = abs(vNormal.z) > .5 ? vWorldPos.x : vWorldPos.z;
@@ -661,21 +722,14 @@ void main(){
 #ifdef STREET_CONTACTS
   ao *= 1. - vShelter * .46;
   // The imported bays and truck reserve constant UVs for glass and paint.
-  bool windowPane = layer >= 39. && layer <= 42. && all(lessThan(abs(vUv - .016), vec2(.0001)));
+  bool windowPane = layer >= 39. && layer <= 42. && vUv.x < -.5;
   bool windshield = layer == 37. && abs(vUv.y - .5) < .001
     && (abs(vUv.x - .3) < .001 || abs(vUv.x - .9) < .001);
   bool glazing = windowPane || windshield;
   if (glazing) {
-    albedo *= .18;
-    if (windowPane) {
-      // Break up identical glass swatches with recess shade and individual
-      // blinds. Use world axes so the pattern stays put during camera pans.
-      float across = abs(vNormal.z) > .5 ? vWorldPos.x : vWorldPos.z;
-      vec2 bay = vec2(across / 3.4, vWorldPos.y / 3.18);
-      float blind = hash12(floor(bay));
-      float closed = smoothstep(1.08 - blind, 1.10 - blind, fract(bay.y));
-      albedo += vec3(.044,.036,.025) * closed * blind;
-    }
+    albedo = windowPane ? vec3(.006,.01,.014) : albedo * .18;
+    nrm.xyz = vec3(.5,.5,1.);
+    ao = .9;
     rough = .2;
     metal = 0.;
   } else if (layer == 37. && ((abs(vUv.y - .1) < .001 &&
@@ -749,7 +803,17 @@ void main(){
       float cosine = max(dot(N, delta), 0.) / max(.0001, dist);
       diffuse += uPointColors[i].rgb * (cosine * falloff * falloff / (PI * (1. + .35 * d2)));
     }
-    outDirect = vec4(applyAerial(albedo * diffuse, viewDist, -V), 0.);
+    // Rough road aggregate picks up a broad horizon reflection at
+    // grazing angles. Compacted wheel paths catch more than loose dust.
+    vec3 radiance = albedo * diffuse;
+#ifdef STREET_CONTACTS
+    if (layer == 9. && up > .95) {
+      float grazing = 1. - clamp(dot(N,V), 0., 1.);
+      float polish = (1. - rough) * (1. - sand) * ao;
+      radiance += uHorizonColor * (.024 + .24 * grazing*grazing*grazing) * polish;
+    }
+#endif
+    outDirect = vec4(applyAerial(radiance, viewDist, -V), 0.);
     return;
   }
 #endif
@@ -777,8 +841,16 @@ void main(){
     vec3 normal = normalize(vNormal);
     float fresnel = pow(max(0., 1. - abs(dot(V, normal))), 5.);
     vec3 reflection = streetReflection(vWorldPos + normal * .35, reflect(-V, normal));
-    float film = vnoise(vec2((vWorldPos.x + vWorldPos.z) * 25., vWorldPos.y * 2.));
-    ambient += reflection * vec3(.78,.93,1.) * (.086 + .56 * fresnel) * (.87 + .22 * film);
+    ambient += reflection * vec3(.78,.93,1.) * (.073 + .5 * fresnel);
+    if (windowPane) {
+      vec2 pane = -vUv - 1.;
+      ambient += roomLight(pane, normal, V, vWear) * (1. - fresnel);
+      // Dust on the outside surface stays fixed as the room shifts.
+      float film = textureLod(uNoise, pane * vec2(.24,.062), 0.).r;
+      float frame = min(min(pane.x, 1.-pane.x), min(pane.y, 1.-pane.y));
+      ambient *= (.88 + .19 * film) * (.52 + .48 * smoothstep(0.,.045,frame));
+      direct *= .16;
+    }
   }
 #endif
   if(uViewmodelLight > 0.0){
