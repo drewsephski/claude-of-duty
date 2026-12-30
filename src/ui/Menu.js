@@ -413,7 +413,7 @@ export class Menu {
     this.mode = 'start';
     this.el.classList.add('show');
     this.dom.eyebrow.textContent = 'Team Deathmatch — Suq Al-Rimal';
-    this.dom.title.textContent = 'DUST CORRIDOR';
+    this.dom.title.textContent = 'CLAUDE OF DUTY';
     this.dom.sub.innerHTML =
       'A market district at midday. Two fireteams, one street, no respawn timer worth waiting out.<br>'
       + 'Everything you are about to see — terrain, buildings, weapon, sky and every sound — is generated at runtime.';
@@ -508,7 +508,7 @@ const TEMPLATE = /* html */`
 <div class="menu-inner">
   <div class="title-block">
     <div class="eyebrow"></div>
-    <h1>DUST CORRIDOR</h1>
+    <h1></h1>
     <div class="sub"></div>
   </div>
   <div class="menu-list">

@@ -11,7 +11,7 @@ export class Loading {
     this.el = document.createElement('div');
     this.el.id = 'loading';
     this.el.innerHTML = `
-      <div class="brand">Dust Corridor</div>
+      <div class="brand">Claude of Duty</div>
       <div class="bar"><div class="fill"></div></div>
       <div class="stage">Initialising</div>`;
     root.appendChild(this.el);

@@ -32,7 +32,7 @@ page.on('pageerror', (e) => console.log(`[pageerror] ${e.message}`));
 // resolution — captures at level 8 were being judged for sharpness while
 // carrying 512px materials and 8x anisotropy.
 await page.addInitScript(() => {
-  const key = 'dust-corridor.settings.v3';
+  const key = 'claude-of-duty.settings.v3';
   const stored = JSON.parse(localStorage.getItem(key) || '{}');
   stored.quality = 8;
   localStorage.setItem(key, JSON.stringify(stored));

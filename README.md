@@ -1,4 +1,4 @@
-# Dust Corridor
+# Claude of Duty
 
 **[Play now](https://claude-of-duty-ivory.vercel.app/)**
 

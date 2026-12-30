@@ -27,6 +27,8 @@ test.describe('boot and menu', () => {
     expect(built.spawnsB).toBeGreaterThan(2);
     expect(built.cascades).toBeGreaterThanOrEqual(3);
 
+    await expect(page).toHaveTitle('Claude of Duty — Tactical FPS');
+    await expect(page.locator('#menu h1')).toHaveText('CLAUDE OF DUTY');
     await expect(page.locator('#menu')).toBeVisible();
     session.assertClean();
   });
@@ -164,7 +166,7 @@ test.describe('match lifecycle', () => {
       // searching localStorage finds nothing on a fresh profile and the write
       // lands under "undefined" — which makes the assertion below pass
       // whatever the migration does.
-      const key = 'dust-corridor.settings.v3';
+      const key = 'claude-of-duty.settings.v3';
       const stored = JSON.parse(localStorage.getItem(key) || '{}');
       stored.keybinds = { ...(stored.keybinds || {}), crouch: 'ControlLeft' };
       localStorage.setItem(key, JSON.stringify(stored));
@@ -181,7 +183,7 @@ test.describe('match lifecycle', () => {
       // searching localStorage finds nothing on a fresh profile and the write
       // lands under "undefined" — which makes the assertion below pass
       // whatever the migration does.
-      const key = 'dust-corridor.settings.v3';
+      const key = 'claude-of-duty.settings.v3';
       const stored = JSON.parse(localStorage.getItem(key) || '{}');
       stored.captureShortcuts = true;
       stored.keybinds = { ...(stored.keybinds || {}), crouch: 'ControlLeft' };

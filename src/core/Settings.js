@@ -2,7 +2,8 @@
 // saved values win over defaults on load. v2 -> v3 turns fullscreen-on-play
 // off for everyone, because the stored `true` from v2 would keep the cursor
 // trap alive on the machines that suffer from it.
-const STORAGE_KEY = 'dust-corridor.settings.v3';
+const STORAGE_KEY = 'claude-of-duty.settings.v3';
+const LEGACY_STORAGE_KEY = 'dust-corridor.settings.v3';
 
 /**
  * Ten quality levels, where 4 is what used to be called "ultra".
@@ -135,6 +136,7 @@ const DEFAULTS = {
   // Raw (unadjusted) mouse input. Skips OS pointer acceleration, but its
   // Windows path is implicated in the stuck cursor clip on scaled displays.
   rawInput: false,
+  controls: 'mouse',
   keybinds: {
     fire: 'Mouse0', aim: 'Mouse2',
     forward: 'KeyW', back: 'KeyS', left: 'KeyA', right: 'KeyD',
@@ -166,7 +168,8 @@ class SettingsStore {
 
   load() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      // Keep existing profiles until the next save writes the new key.
+      const raw = localStorage.getItem(STORAGE_KEY) ?? localStorage.getItem(LEGACY_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         this.data = { ...deepClone(DEFAULTS), ...parsed, keybinds: { ...DEFAULTS.keybinds, ...(parsed.keybinds || {}) } };

@@ -8,7 +8,7 @@ import * as Props from './Props.js';
 import { fbm2, smoothstep } from './Noise.js';
 
 /**
- * "Dust Corridor" — one hand-shaped market district, assembled deterministically
+ * "Claude of Duty" — one hand-shaped market district, assembled deterministically
  * from a fixed world seed.
  *
  *      +Z (north)  spawn B / plaza with the monumental arch
