@@ -1,7 +1,7 @@
 import { installStaticCulling } from './StaticVisibility.js';
 import { WORLD_VERT, CANOPY_DEPTH } from '../render/shaders/world.glsl.js';
 import * as THREE from 'three';
-import { bakeContacts, bakeSkyline } from './ContactMap.js';
+import { bakeContacts, bakeSkyline, bakeShelter } from './ContactMap.js';
 import { buildDuel } from './Duel.js';
 import { buildTowers } from './Towers.js';
 import { BVH } from '../physics/BVH.js';
@@ -10,8 +10,9 @@ import { ClothSystem, CableSystem } from './ClothSystem.js';
 
 // Separate index buffers let the camera and each shadow cascade discard
 // sections of the map-wide meshes. All cells share the vertex upload.
-function staticCells(batch) {
+function staticCells(batch, applyShelter) {
   const source = batch.build();
+  applyShelter(source);
   if (!['props', 'ground', 'foliage', 'perimeter', 'clutter'].includes(batch.name)) return [source];
   const cellSize = batch.name === 'ground' ? 32 : 20;
   const cells = new Map();
@@ -69,6 +70,7 @@ export class World {
     const extent = new THREE.Vector2();
     this.contacts = bakeContacts(data.batches, extent, data.coverPoints);
     this.skyline = bakeSkyline(data.buildings, extent);
+    this.applyShelter = bakeShelter(this.skyline);
     staticMat.uniforms.uSkyline = { value: this.skyline };
     staticMat.defines.STREET_CONTACTS = 1;
     staticMat.uniforms.uContactMap = { value: this.contacts };
@@ -82,7 +84,7 @@ export class World {
       uniforms: canopy.uniforms, vertexShader: WORLD_VERT, fragmentShader: CANOPY_DEPTH
     });
     for (const batch of data.batches) {
-      for (const geo of staticCells(batch)) {
+      for (const geo of staticCells(batch, this.applyShelter)) {
         const leaves = batch.name === 'foliage';
         const mesh = new THREE.Mesh(geo, leaves ? canopy : staticMat);
         if (leaves) mesh.userData.shadowMaterial = this.canopyShadow;

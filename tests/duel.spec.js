@@ -44,7 +44,7 @@ test('duel confines both players, respawns the rival, ends at seven and restores
     const g = window.__game;
     return [g.world.duel.mesh.visible, g.player.controller.bvh === g.world.streetBvh,
       g.nav === g.streetNav, g.match.scoreLimit, g.director.agents.length,
-      g.director.agents.every(a => a.skill >= .2 && a.skill <= .38)];
+      g.director.agents.every(a => a.skill >= .11 && a.skill <= .22)];
   })).toEqual([false, true, true, 30, 6, true]);
   session.assertClean();
 });

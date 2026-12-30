@@ -186,6 +186,8 @@ export class Menu {
       this._toggle('Dynamic resolution', Settings.data.dynamicResolution,
         (v) => this._set('dynamicResolution', v),
         'Lowers resolution when needed to keep motion smooth.'),
+      this._toggle('Enemy markers', Settings.data.enemyMarkers,
+        (v) => this._set('enemyMarkers', v), 'Mark visible opponents and show the distance near your sights.'),
       this._toggle('Show radar', Settings.data.showRadar,
         (v) => this._set('showRadar', v),
         'See recent gunfire. Three kills in one life reveal enemy positions for 12 seconds.'),

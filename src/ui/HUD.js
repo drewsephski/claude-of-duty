@@ -1,3 +1,4 @@
+import { EnemyMarkers } from './EnemyMarkers.js';
 import * as THREE from 'three';
 import { Radar } from './Radar.js';
 import { Settings } from '../core/Settings.js';
@@ -23,6 +24,7 @@ export class HUD {
     root.appendChild(this.el);
 
     const q = (sel) => this.el.querySelector(sel);
+    this.markers = new EnemyMarkers(this.el);
     this.radar = new Radar(q('#radar'), nav);
     this.dom = {
       streak: q('#streak'),
@@ -116,10 +118,17 @@ export class HUD {
 
   showHitmarker(kill) {
     const el = this.dom.hitmarker;
-    el.classList.remove('show');
     el.classList.toggle('kill', !!kill);
-    void el.offsetWidth;           // restart the animation
-    el.classList.add('show');
+    // Restart without a synchronous layout read in the middle of a burst.
+    if (!this.hitPulse) {
+      this.hitPulse = el.animate([
+        { opacity: 1, transform: 'scale(.72)' },
+        { opacity: 0, transform: 'scale(1.12)' }
+      ], { duration: 320, easing: 'ease-out' });
+    } else {
+      this.hitPulse.currentTime = 0;
+      this.hitPulse.play();
+    }
   }
 
   /** Floating damage number at a projected screen position. */
@@ -394,7 +403,8 @@ export class HUD {
   clear() {
     this.radar.reset();
     this.dom.announce.classList.remove('show');
-    this.dom.hitmarker.classList.remove('show');
+    this.hitPulse?.cancel();
+    this.markers.clear();
     this.setScope(false);
     for (const el of this.dom.glints) el.hidden = true;
     for (const e of this.killEntries) e.el.remove();

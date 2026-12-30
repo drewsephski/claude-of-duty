@@ -86,3 +86,43 @@ export function bakeSkyline(buildings, bounds) {
   map.needsUpdate = true;
   return map;
 }
+
+// Integrate the skyline in eight directions once per map. Projecting the
+// horizon onto a horizontal receiver approximates the missing diffuse sky.
+// The per-vertex result is shared by all draw cells and both lighting paths.
+export function bakeShelter(skyline) {
+  const { data, width, height } = skyline.image;
+  const shade = new Float32Array(width * height);
+  for (let k = 0; k < 8; k++) {
+    const angle = k * Math.PI / 4;
+    const steps = [1, 2, 3, 5, 8, 12, 18, 26].map(r => ({
+      dx: Math.round(Math.cos(angle) * r * 2),
+      dz: Math.round(Math.sin(angle) * r * 2),
+      distanceSq: r * r
+    }));
+    for (let z = 0; z < height; z++) {
+      for (let x = 0; x < width; x++) {
+        let horizon = 0;
+        for (const { dx, dz, distanceSq } of steps) {
+          const i = x + dx, j = z + dz;
+          if (i < 0 || j < 0 || i >= width || j >= height) break;
+          const roof = data[(j * width + i) * 4 + 3] * .1;
+          horizon = Math.max(horizon, roof * roof / (roof * roof + distanceSq));
+        }
+        shade[z * width + x] += horizon / 8;
+      }
+    }
+  }
+  return geometry => {
+    const { position, normal } = geometry.attributes;
+    const bytes = new Uint8Array(position.count);
+    for (let i = 0; i < bytes.length; i++) {
+      const x = Math.floor(position.getX(i) * 2 + width / 2 + normal.getX(i));
+      const z = Math.floor(position.getZ(i) * 2 + height / 2 + normal.getZ(i));
+      if (x < 0 || z < 0 || x >= width || z >= height) continue;
+      const heightFade = 1 - THREE.MathUtils.smoothstep(position.getY(i), 0, 11);
+      bytes[i] = Math.round(255 * shade[z * width + x] * heightFade);
+    }
+    geometry.setAttribute('aShelter', new THREE.Uint8BufferAttribute(bytes, 1, true));
+  };
+}

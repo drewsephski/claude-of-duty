@@ -126,11 +126,22 @@ html, body {
 #hitmarker span:nth-child(3) { transform: translate(-16px, 14px) rotate(-45deg); }
 #hitmarker span:nth-child(4) { transform: translate(5px, 14px) rotate(45deg); }
 #hitmarker.kill span { background: var(--accent); height: 3px; width: 14px; }
-@keyframes hitpop {
-  0% { opacity: 1; transform: scale(0.72); }
-  100% { opacity: 0; transform: scale(1.12); }
+.hostile {
+  position: absolute; left: 0; top: 0; will-change: transform;
+  color: #ffe6d9; font: bold 11px/1.3 var(--mono); letter-spacing: .055em;
 }
-#hitmarker.show { animation: hitpop 320ms ease-out forwards; }
+.hostile i {
+  position: absolute; left: -7px; bottom: 0; width: 14px; height: 10px;
+  filter: drop-shadow(0 1px 1px #160400) drop-shadow(0 0 2px #000c);
+}
+.hostile i::before {
+  content: ''; position: absolute; inset: 0;
+  background: #ff542d; clip-path: polygon(0 0,50% 33%,100% 0,100% 45%,50% 100%,0 45%);
+}
+.hostile span {
+  position: absolute; bottom: 13px; left: 0; transform: translateX(-50%);
+  background: #180e0bd4; white-space: pre; padding: 3px 7px; border-left: 2px solid #ff673e;
+}
 
 /* --- damage direction indicators */
 #damage-dirs { position: absolute; inset: 0; }

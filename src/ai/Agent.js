@@ -85,6 +85,7 @@ export class Agent {
     this.repathTimer = 0;
     this.stuckTimer = 0;
     this._lastPos = new THREE.Vector3();
+    this.senseElapsed = 0;
 
     // ------------------------------------------------------------ weapon
     this.ammo = 30;
@@ -120,6 +121,13 @@ export class Agent {
 
   spawn(position, yaw) {
     this.controller.position.copy(position);
+    this._lastPos.copy(position);
+    this.stuckTimer = this.senseElapsed = this.pathIndex = 0;
+    this._desiredMove.set(0, 0, 0);
+    this._separation.set(0, 0, 0);
+    this.controller.grounded = false;
+    this.stance = 'stand';
+    this.aiming = false;
     this.controller.velocity.set(0, 0, 0);
     this.character.spawn(position, yaw);
     this.aimYaw = yaw;
@@ -128,6 +136,8 @@ export class Agent {
     this.state = AI_STATE.PATROL;
     this.stateTime = 0;
     this.target = null;
+    this.lastSeenTime = -999;
+    this.repathTimer = 0;
     this.awareness = 0;
     this.ammo = this.magSize;
     this.reserve = 210;
@@ -150,13 +160,13 @@ export class Agent {
     _eye.y += this.stance === 'crouch' ? 1.15 : 1.62;
     _dir.subVectors(point, _eye);
     const dist = _dir.length();
-    if (dist > maxRange) return false;
+    if (dist > maxRange * (1 - .55 * this.inexperience)) return false;
     _dir.multiplyScalar(1 / dist);
 
     facingOf(this.aimYaw, _facing);
     const dot = _dir.x * _facing.x + _dir.z * _facing.z;
     // Peripheral vision exists, it is just slow; the awareness ramp handles that.
-    if (dot < PERIPHERAL_COS) return false;
+    if (dot < PERIPHERAL_COS + .31 * this.inexperience) return false;
 
     return !this.bvh.raycast(_eye, _dir, dist - 0.25, this._hit).hit;
   }
@@ -197,6 +207,8 @@ export class Agent {
       const switching = bestTarget !== this.target;
       this.target = bestTarget;
       if (switching) this.trackTime = 0;
+      // Give the player a reaction window on a fresh peek too.
+      if (this.lastSeenTime > .5 && this.inexperience > 0) this.triggerReaction();
 
       // Awareness builds faster for close, centred, moving targets.
       const dist = this.controller.position.distanceTo(bestTarget.position);
@@ -332,13 +344,21 @@ export class Agent {
     this.stateTime += dt;
     this.stress = Math.max(0, this.stress - dt * 0.35);
     this._checkGrenades(ctx.grenades);
-    this.sense(dt, ctx.enemies);
+    this.senseElapsed += dt;
+    if (ctx.scan !== false) {
+      this.sense(this.senseElapsed, ctx.enemies);
+      this.senseElapsed = 0;
+    }
     this._think(dt, ctx);
     this._move(dt);
     this._aimAndShoot(dt, ctx);
 
     // Hand the solved intent to the character so the rig can animate it.
-    this.character.position.copy(this.controller.position);
+    // A capsule steps to the next tread instantly. Ease only the vertical
+    // rise of the animated body and hitboxes, keeping feet on their probes.
+    const base = this.controller.position;
+    const y = this.controller.grounded ? damp(this.character.position.y, base.y, 24, dt) : base.y;
+    this.character.position.set(base.x, y, base.z);
     this.character.velocity.copy(this.controller.velocity);
     this.character.update(dt, {
       yaw: this.aimYaw,
@@ -643,9 +663,11 @@ export class Agent {
     if (c.grounded && c.velocity.y < 0) c.velocity.y = -1.2;
 
     // Unstick: if the agent has barely moved while trying to, force a repath.
-    const moved = this._lastPos.distanceToSquared(c.position);
+    const moved = (this._lastPos.x - c.position.x) ** 2 + (this._lastPos.z - c.position.z) ** 2;
     this._lastPos.copy(c.position);
-    if (move.lengthSq() > 0.1 && moved < 0.00035) {
+    // Compare horizontal speed, not a fixed distance per tick. At 120 Hz
+    // the old threshold classified an unobstructed 1.9 m/s walk as stuck.
+    if (move.lengthSq() > .1 && moved < (.28 * dt) ** 2) {
       this.stuckTimer += dt;
       if (this.stuckTimer > 0.55) {
         this.stuckTimer = 0;
@@ -711,7 +733,7 @@ export class Agent {
     this.fireTimer -= dt;
     this.burstCooldown -= dt;
     if (this.reloadTimer || !this.ammo || !this.aiming || this.character.rig.aimBlend < .78) return;
-    if (!this.target || !this.targetVisible) { this.burstLeft = 0; return; }
+    if (!this.target?.alive || !this.targetVisible) { this.burstLeft = 0; return; }
     if (this.awareness < 0.62) return;
 
     // Reaction delay before the first shot of an engagement.
@@ -732,16 +754,16 @@ export class Agent {
     if (this.burstLeft <= 0) {
       if (this.burstCooldown > 0) return;
       const min = Math.round(lerpSkill(SKILL.burstMin, s));
-      const max = Math.round(lerpSkill(SKILL.burstMax, s));
+      const max = Math.max(min, Math.round(lerpSkill(SKILL.burstMax, s) - 3 * this.inexperience));
       this.burstLeft = min + Math.floor(this.rng.next() * (max - min + 1));
     }
 
     if (this.fireTimer <= 0) {
       this._fire(ctx);
-      this.fireTimer = 0.0857;              // 700 rpm
+      this.fireTimer = .0857 + .048 * this.inexperience;
       this.burstLeft--;
       if (this.burstLeft <= 0) {
-        const pause = lerpSkill(SKILL.interBurst, s) + .46 * this.inexperience;
+        const pause = lerpSkill(SKILL.interBurst, s) + .90 * this.inexperience;
         this.burstCooldown = pause * (.7 + this.rng.next() * .6);
       }
     }
@@ -758,7 +780,7 @@ export class Agent {
     const s = this.skill;
     const moving = this.controller.velocity.lengthSq() > 1.2 ? 1.6 : 1.0;
     // Less experienced shooters retain some dispersion even on a long peek.
-    const spread = ((.010 + .020 * (1 - s)) / (1 + this.trackTime) + .012 * this.inexperience) * moving;
+    const spread = ((.010 + .020 * (1 - s)) / (1 + this.trackTime) + .027 * this.inexperience) * moving;
     _fireDir.x += (this.rng.next() * 2 - 1) * spread;
     _fireDir.y += (this.rng.next() * 2 - 1) * spread * 0.8;
     _fireDir.z += (this.rng.next() * 2 - 1) * spread;
@@ -794,7 +816,7 @@ export class Agent {
 
   /** Called when this agent first acquires a target, to add reaction delay. */
   triggerReaction() {
-    this.reactionTimer = (lerpSkill(SKILL.reactionTime, this.skill) + .32 * this.inexperience) * (0.7 + this.rng.next() * 0.7);
+    this.reactionTimer = (lerpSkill(SKILL.reactionTime, this.skill) + .55 * this.inexperience) * (0.7 + this.rng.next() * 0.7);
   }
 
   _desiredMove = new THREE.Vector3();

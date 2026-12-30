@@ -34,7 +34,7 @@ export const BONE_LENGTH = {
 // Dyed cloth and high-contrast arm bands distinguish teams at range.
 export const TEAM_PALETTES = {
   A: { uniform: [.58, .76, 1.02], pack: [.62, .76, .86], accent: [.24, .46, .70] },
-  B: { uniform: [.85, .89, .78], pack: [1, .9, .67], accent: [.68, .14, .10] }
+  B: { uniform: [.85, .89, .78], pack: [1, .9, .67], accent: [1.28, .125, .045] }
 };
 
 class DistantSoldier extends GeometryBuilder {
@@ -76,7 +76,7 @@ export function buildSoldier(team = 'A', variant = 0, rng, distant = false) {
   // Team bands stay rigid against the shoulder guards.
   for (const side of [-1, 1]) {
     b.setBone(side < 0 ? BONE.UPPERARM_L : BONE.UPPERARM_R);
-    b.addCylinder(0, .103, 0, .083, .081, .04, 12, accent);
+    b.addCylinder(0, .103, 0, .085, .084, .062, 12, accent);
     b.addBox(-side * .083, .124, 0, .007, .045, .064, mark);
   }
 

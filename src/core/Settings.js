@@ -120,6 +120,7 @@ const DEFAULTS = {
   vignette: 0.5,
   cameraShake: 0.85,
   showRadar: true,
+  enemyMarkers: true,
   showFps: false,
   difficulty: 'regular',
   // dawn | morning | day | sunset | night — see TIME_OF_DAY in render/Sky.js

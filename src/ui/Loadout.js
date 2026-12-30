@@ -137,7 +137,9 @@ const TEMPLATE = `
 </header>
 <div class="briefing">
   <section class="missions">
-    <h2>Game mode <kbd>M</kbd></h2>
+    <h2>Game mode <kbd>M</kbd><button class="play-friend">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="9" cy="7" r="4"/><path d="M2 21v-2q0-6 7-6t7 6v2M20 6v8m-4-4h8"/></svg>
+      Play a friend</button></h2>
     ${MODES.map(({ id, title, score, minutes }, i) => `<button data-mode="${i}">
       <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.7"><path d="${BRIEFINGS[id][1]}"/></svg>
       <span><b>${title}</b><small>${score} kills  ·  ${minutes} min</small><span class="description">${BRIEFINGS[id][0]}</span></span>

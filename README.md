@@ -3,7 +3,7 @@
 **[Play now](https://claude-of-duty-ivory.vercel.app/)**
 
 A browser-native tactical shooter set in a North African market district.
-Play solo against procedurally animated opponents in three modes.
+Play solo in three modes or invite a friend to a private online duel.
 
 - **Street Battle** pits you against six opponents across the market. First to
   30 kills wins, with a ten-minute limit. Recruit and Regular bots take
@@ -13,6 +13,27 @@ Play solo against procedurally animated opponents in three modes.
   the wall. First to 12 kills wins, with a five-minute limit.
 - **1v1 Duel** closes off the bazaar for a five-minute match against a
   single AI rival. First to seven wins. Both sides respawn after three seconds.
+
+### Play a friend
+
+Open **Play a friend** on the game mode screen. Send the link to one friend
+and keep the game open. On localhost or in a downloaded copy, send the
+16-character room code instead. Your friend opens the same build, chooses
+**Play a friend → Join with a code**, pastes it and selects **Join duel**.
+Each player picks a weapon and selects **Ready up**. Both players can pause.
+After the round, select **Rematch** on both screens to play again.
+
+Friend duels use daylight, a five-minute clock and a seven-kill limit. No bots
+join the arena. The host resolves hits, damage, respawns and the result.
+The number under the radar shows round-trip latency in milliseconds.
+
+Only use this mode with people you trust. Anyone with an invitation can
+try to join. PeerJS handles signaling for WebRTC, and a direct connection
+can expose your IP address to the other player. Online matches need internet
+access and a network that permits WebRTC. Closing the host ends the room.
+There is no account system, competitive anti-cheat or dedicated game server.
+
+### Local play
 
 The offline build includes [authored models and photographic materials](src/assets/README.md).
 The game fits shopfronts, balconies, shuttered windows and rooftop equipment
@@ -30,9 +51,11 @@ npm run dev            # http://localhost:5173
 | --- | --- |
 | `npm run dev` | Vite dev server with HMR |
 | `npm run build` | Production build into `dist/` |
+| `npm run standalone` | Bundle a shareable `dist/Claude-of-Duty.html` with the game and credits |
 | `npm run preview` | Serve the production build on port 4319 |
 | `npm run test:install` | One-time Playwright browser download |
-| `npm test` | Full Playwright suite against the production build |
+| `npm test` | Local Playwright suite against the production build |
+| `GAME_ONLINE=1 npm test -- tests/friends.spec.js` | Two browser profiles using real WebRTC signaling |
 | `npm run profile` | Performance specs only, prints a frame-time report |
 
 `npm test` builds and previews the app itself, so it needs no server running.
@@ -67,7 +90,9 @@ bindings take priority over the laptop shortcuts.
 `B` grenade · `R` reload · `V` fire mode · `F` inspect · `Tab` scoreboard ·
 `Esc` pause · `` ` `` cycle render debug views.
 
-Red diamonds mark the last place an enemy fired. Every three kills in one
+An orange chevron marks a visible enemy. Aim near an opponent to see their
+callsign and distance. Hide these under **Settings → Enemy markers**.
+Red diamonds on the radar mark the last place an enemy fired. Every three kills in one
 life trigger 12 seconds of recon, with fresh positions every two seconds.
 Hold `Tab` to check accuracy, headshots and your best streak. A fresh trigger
 press interrupts a reload while the old magazine is still in and has ammo.
@@ -103,27 +128,29 @@ Remap the main controls in Settings.
 
 ## Constraints this build holds to
 
-- `three@0.180.0` is the only runtime dependency. Nothing else ships.
+- Direct runtime dependencies are Three.js and PeerJS.
 - No engine, no physics library, no animation middleware, no UI framework.
 - No `EffectComposer`; the frame is scheduled by hand.
 - No audio files. Every sound is synthesised through the Web Audio API.
-- No network requests after load. `dist/` is three files and runs from `file://`.
+- Solo modes need no network after load. `dist/` is three files and runs from `file://`.
 
-The last two are enforced by tests, not by convention — see
-`tests/gameplay.spec.js`.
+See `tests/gameplay.spec.js` for offline and audio checks.
 
 ## How it is put together
 
 ### Rendering — `src/render`
 
 The Native preset combines direct and indirect light in the opaque pass.
-It uses packed HDR where supported, a four-level bloom chain, a 32-pixel
+It uses packed HDR where supported, a three-level bloom chain, a 32-pixel
 exposure meter and spatial edge filtering. The atmospheric scattering
 lookup is refreshed with the sky probe when lighting changes. The sun
 disk and moving clouds are composited separately. Rough masonry uses
 a shorter diffuse lighting path with normal maps and dynamic shadows.
 At 1024-pixel shadow resolution, building hulls cast shadows while props,
 characters and leaf cutouts retain their silhouettes in the nearest cascade.
+At map load, a skyline integral estimates how much diffuse sky reaches each
+street vertex. Weapon textures receive their finish before mip generation.
+Neither effect adds a render pass during play.
 
 Level 4 uses the full WebGL2 pipeline.
 
@@ -187,6 +214,9 @@ short legs the steering can react to.
 Agents run a state machine over patrol, advance, flank, engage, suppress, seek
 cover, reload and investigate, driven by vision cones with an awareness ramp,
 sound propagation from gunfire, and a cover map scored for firing positions.
+Street agents stagger their vision checks at 20 Hz. Movement still runs at
+120 Hz, with visible poses interpolated between ticks. Reinforcements retry
+when they cannot find a concealed spawn away from the living player.
 
 ### Audio — `src/audio/AudioEngine.js`
 
@@ -280,6 +310,7 @@ src/
   core/       loop, input, settings, seeded RNG, springs, test harness
   fx/         particles, decals, instanced batches
   game/       game orchestration, player, characters, rig, match
+  net/        private room signaling and online duel state
   physics/    BVH, character controller, rigid bodies, ragdolls
   render/     render graph, shadows, sky, shaders, grading
   ui/         HUD, menus, loading

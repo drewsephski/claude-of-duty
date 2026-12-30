@@ -12,6 +12,7 @@ uniform int uOutput;
 uniform vec3 uTint;
 uniform bool uPickup;
 uniform bool uSuit;
+uniform bool uWeapon;
 ${GLSL_NOISE}
 
 // Bake the recessed radiator, slats, twin reflectors and indicators into
@@ -59,6 +60,20 @@ void main() {
       dye *= 1. - .56 * smoothstep(.59,.63,pattern);
       c *= mix(vec3(.78), dye, panel);
       sampleColor.a = panel;
+    }
+  }
+  // Bake handling marks into the source UVs before mip filtering. Dry
+  // deposits collect in recesses, exposed metal gets a rubbed satin finish.
+  if (uWeapon && uOutput != 1) {
+    vec3 orm = texture(uSource, vec2(uv.x, (vUv.y + 2.) / 3.)).rgb;
+    float streak = fbm(vUv * vec2(38., 290.), 3, .52);
+    float oil = smoothstep(.42, .69, fbm(vUv * 23., 3, .56) + .18 * (streak - .5));
+    float polished = smoothstep(.28, .82, orm.b) * orm.r * oil;
+    float residue = (1. - smoothstep(.36, .91, orm.r)) * (.06 + streak * .22);
+    if (uOutput == 0) {
+      c = mix(c * (1. + .15 * (streak - .5) - .1 * oil), vec3(.13,.092,.061), residue);
+    } else {
+      c.g = clamp(c.g + residue - .16 * polished + .10 * (streak - .5), .15, 1.);
     }
   }
   if (uPickup && vUv.x > .41 && vUv.y > .805) c = fascia(vUv);
@@ -126,7 +141,7 @@ export function loadSurfaces(layer) {
   add(layer.GRASS, 'grass');
 
   const pass = new FullscreenPass(COPY, {
-    uPickup: { value: false }, uSuit: { value: false },
+    uPickup: { value: false }, uWeapon: { value: false }, uSuit: { value: false },
     uSource: { value: null }, uOutput: { value: 0 }, uTint: { value: new THREE.Vector3() }
   });
   const ready = Promise.all([...images.values()].map(img => img.decode()));
@@ -139,6 +154,7 @@ export function loadSurfaces(layer) {
       texture.generateMipmaps = false;
       texture.minFilter = THREE.LinearFilter;
       texture.needsUpdate = true;
+      pass.uniforms.uWeapon.value = index >= layer.PISTOL && index <= layer.SHOTGUN && index !== layer.SUIT;
       pass.uniforms.uSuit.value = index === layer.SUIT;
       pass.uniforms.uPickup.value = index === layer.PICKUP;
       pass.uniforms.uSource.value = texture;

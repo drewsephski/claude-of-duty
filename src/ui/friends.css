@@ -1,0 +1,41 @@
+.loadout .missions .play-friend {
+  width: auto; margin: 0 0 0 auto; padding: 6px 9px; gap: 7px;
+  background: #152c2ed6; border: 1px solid #77d9cb80; color: #a1f5e8;
+  font: 700 11px var(--sans); letter-spacing: .055em; white-space: nowrap; align-items: center;
+}
+.loadout .missions .play-friend:hover { background: #22504f; }
+.loadout .missions .play-friend svg { width: 15px; }
+.friends {
+  background: linear-gradient(125deg,#192328,#0e1318 70%); border: 1px solid #ffffff35;
+  color: #f9f6ee; padding: clamp(18px,4vw,36px); width: min(490px,94vw);
+  margin: auto; font: 14px var(--sans); box-shadow: 0 18px 80px #000a;
+}
+.friends::backdrop { background: #040709bf; backdrop-filter: blur(7px); }
+.friends h2 { font: 900 44px Impact,'Arial Narrow',var(--sans); text-transform: uppercase; margin: 8px 0 4px; }
+.friends p { color: #d2d5d3; line-height: 1.45; }
+.friends small, .friends .pair { color: #98eddf; font: 600 12px var(--mono); text-transform: uppercase; letter-spacing: .11em; }
+.friends button { font: 700 12px var(--sans); border: 1px solid #ffffff35; color: white; background: #ffffff09; padding: 10px; cursor: pointer; text-transform: uppercase; }
+.friends button:hover:enabled { border-color: white; }
+.friends .exit { position: absolute; top: 12px; right: 12px; border: none; background: transparent; font-size: 24px; }
+.friends .pair, .friends .invite:not([hidden]), .friends .armory { display: flex; align-items: center; gap: 6px; }
+.friends .pair { justify-content: space-between; border-block: 1px solid #ffffff29; padding: 18px 0; margin: 22px 0; }
+.friends .pair i { color: #bbb; }
+.friends .pair b:last-child { color: #ff986e; }
+.friends .address { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: all; background: #0005; font: 12px var(--mono); padding: 12px; }
+.friends .status { margin: 14px 0 20px; min-height: 2.8em; }
+.friends .armory { flex-wrap: wrap; }
+.friends .armory button { flex: auto; padding: 11px 6px; font-size: 11px; }
+.friends .armory button[aria-pressed=true] { background: #733b27; border-color: #ff804e; }
+.friends .ready { width: 100%; background: #ff7846; color: #15100e; margin: 12px 0; padding: 16px; letter-spacing: .09em; font-size: 15px; }
+.friends .ready:disabled { background: #333e44; color: #c3cacc; cursor: default; }
+.friends .privacy { font-size: 12px; color: #9ea9ad; }
+#friend-state { position: absolute; left: 50%; top: 27%; transform: translateX(-50%); font: 700 16px var(--mono); letter-spacing: .05em; background: #0c131bec; color: #fff; padding: 12px 20px; text-align: center; }
+#friend-state:empty { display: none; }
+@media(max-width: 850px) { .loadout .missions .play-friend { font-size: 10px; padding: 6px; } .loadout .missions .play-friend svg { display: none; } }
+.menu-item[hidden] { display: none; }
+.friends .room-code { color: #dbe6e8; font: 13px var(--mono); margin-top: 12px; user-select: text; }
+.friends .room-code input {
+  width: 100%; background: #0b1014; border: 1px solid #82cbbd; font: 14px var(--mono);
+  padding: 14px 12px; color: white; border-radius: 0; appearance: none;
+}
+.friends .join-code { margin-top: 10px; font-size: 11px; color: #a7f1e4; border-color: #80ddcf70; }

@@ -1,3 +1,5 @@
+import { OnlineDuel } from '../net/OnlineDuel.js';
+import { FriendLobby } from '../ui/FriendLobby.js';
 import { DUEL, STREET, TOWERS, skillRange } from './Modes.js';
 import { chooseScale } from '../render/FrameBudget.js';
 import * as THREE from 'three';
@@ -245,6 +247,7 @@ export class Game {
     this.grenades = new GrenadeController({
       player: this.player, audio: this.audio,
       onThrow: (origin, velocity) => {
+        this.online?.room.send({ type: 'grenade', life: this.online.localLife, p: origin.toArray(), v: velocity.toArray() });
         this.combat.throwGrenade({
           position: origin, velocity, owner: this.playerTarget, team: this.player.team
         });
@@ -286,6 +289,7 @@ export class Game {
 
     this.state = 'menu';
     this.menu.showStart();
+    this.friends = new FriendLobby(this);
     this._startLoop();
     return this;
   }
@@ -390,6 +394,7 @@ export class Game {
       this.match.registerShot(id);
       this.hud.radar.ping(id, position, this.match.elapsed);
     };
+    this.weapon.onRound = (origin, direction, i) => this.online?.fire(origin, direction, i);
     this.weapon.onFire = () => {
       this.match.registerShot(0);
       this.director.playerFired(this.player.eye);
@@ -397,6 +402,7 @@ export class Game {
 
     // ---- the player taking hits
     this.playerTarget.onDamaged = (amount, info) => {
+      if (this.online?.host) this.online.sendDamage(true, amount, info);
       if (info?.kind !== 'explosion' && info?.source?.id != null) this.match.registerHit(info.source.id);
       this.hud.flashDamage(Math.min(0.75, amount / 55));
       this.audio.playHurt();
@@ -435,7 +441,7 @@ export class Game {
     // ---- menu
     this.menu.onStart = () => this.startMatch();
     this.menu.onResume = () => this.resume();
-    this.menu.onRestart = () => this.startMatch();
+    this.menu.onRestart = () => this.startMatch(this.online?.room);
     this.menu.onQuitToMenu = () => this.quitToMenu();
     this.menu.onSettingChanged = (key) => this._applySettings(key);
     // Saved settings from a previous session have to reach the renderer once
@@ -478,7 +484,10 @@ export class Game {
     }
   }
 
-  startMatch() {
+  startMatch(room = null) {
+    this.online?.dispose(room === this.online.room);
+    this.online = null;
+    this.menu.dom.btnRestart.hidden = !!room;
     this.menu.hide();
     this.menu.hideBoard();
     this.hud.clear();
@@ -503,18 +512,21 @@ export class Game {
     // the match is the player against the district, and a squad of friendlies
     // stealing kills makes the score on the HUD somebody else's business.
     this.director.dispose();
-    this.director.spawnTeam('B', mode.rivals, skillRange(mode, Settings.data.difficulty));
+    if (room) {
+      this.online = new OnlineDuel(this, room);
+      if (this.graph.sky.timeOfDay !== 'day') this._applySettings('timeOfDay');
+    } else this.director.spawnTeam('B', mode.rivals, skillRange(mode, Settings.data.difficulty));
     const variants = new Set(this.director.characters.map(c => c.models));
     this._stageGeometry([...variants].flatMap(({ near, far }) => [near, far]));
     for (const c of this.director.characters) {
       const idx = this.match.players.size;
-      const name = Match.callsign(c.team, idx);
+      const name = room ? 'FRIEND' : Match.callsign(c.team, idx);
       c.name = name;
       this.match.registerPlayer(c.id, { name, team: c.team });
     }
 
     this.combat.clear();
-    this._respawnPlayer(true);
+    this._respawnPlayer(true, this.online?.start);
     this.match.start();
 
     this.audio.init().then(() => {
@@ -524,7 +536,8 @@ export class Game {
     });
 
     this.input.requestLock();
-    if (towers) this.hud.announce('Sniper towers', 'First to 12  ·  Crouch to take cover');
+    if (room) this.hud.announce('Friend duel', 'First to 7  ·  5 minutes');
+    else if (towers) this.hud.announce('Sniper towers', 'First to 12  ·  Crouch to take cover');
     else if (mode === DUEL) this.hud.announce(mode.title, 'First to ' + mode.score + '  ·  ' + mode.minutes + ' minutes');
     else this.hud.announce('Suq Al-Rimal', Settings.data.showRadar ? 'First to 30  ·  3 kills in one life for recon' : 'First to 30');
   }
@@ -532,6 +545,7 @@ export class Game {
   pause() {
     if (this.state !== 'playing') return;
     this.state = 'paused';
+    this.online?.room.send({ type: 'pause', paused: true });
     this.menu.hideBoard();
     this.menu.showPause();
     this.input.releaseLock();
@@ -541,12 +555,18 @@ export class Game {
   resume() {
     if (this.state !== 'paused') return;
     this.menu.hide();
+    this.online?.room.send({ type: 'pause', paused: false });
     this.state = 'playing';
     this.input.requestLock();
     this.audio.setMuffle(0);
   }
 
   quitToMenu() {
+    if (this.online) {
+      this.online.dispose();
+      this.online = null;
+      if (this.graph.sky.timeOfDay !== Settings.data.timeOfDay) this._applySettings('timeOfDay');
+    }
     this.state = 'menu';
     this.director.dispose();
     this.combat.clear();
@@ -561,6 +581,7 @@ export class Game {
   }
 
   _onMatchEnd(winner, reason) {
+    if (this.online?.host && this.match.timeLeft <= 0) this.online.room.send({ type: 'expired' });
     this.state = 'ended';
     this.hud.setVisible(false);
     this.input.releaseLock();
@@ -576,6 +597,7 @@ export class Game {
         rows: this.match.scoreboard(),
         reason
       });
+      if (this.online) this.menu.board.querySelector('#board-again').textContent = 'Rematch';
     });
   }
 
@@ -583,7 +605,7 @@ export class Game {
     this.respawnTimer = this.match.respawnDelay;
     const name = source?.name ?? 'the world';
     this.hud.showRespawn(name, this.respawnTimer);
-    this.match.registerKill(source?.id ?? null, 0, { headshot: zone === 'head' });
+    this.match.registerKill(source === this.playerTarget ? 0 : source?.id ?? null, 0, { headshot: zone === 'head' });
     this.audio.setMuffle(0.35);
     this.weapon.setTrigger(false);
   }
@@ -632,15 +654,19 @@ export class Game {
     });
   }
 
-  _respawnPlayer(initial = false) {
+  _respawnPlayer(initial = false, point = null) {
     // Including the opening one. The map's spawn list predates the navmesh and
     // is not checked against it, and one of its points is inside a building —
     // which is where every match was starting.
     if (this.towers) {
       _spawn.copy(NEST).y += 0.05;
     } else {
-      _spawn.copy(this._pickRespawn() ?? this.world.spawns.A[0]);
+      _spawn.copy(point ?? this._pickRespawn() ?? this.world.spawns.A[0]);
       _spawn.y = this.world.groundAt(_spawn.x, _spawn.z) + 0.08;
+    }
+    if (this.online?.host && !initial) {
+      this.online.localLife++;
+      this.online.room.send({ type: 'spawn', local: false, p: _spawn.toArray() });
     }
     this.player.spawn(_spawn);
 
@@ -684,8 +710,14 @@ export class Game {
     this._steppedThisFrame = true;
     if (this.state !== 'playing') return;
 
+    if (this.online?.frozen(dt)) return;
     this._hudElapsed += dt;
-    this.match.update(dt);
+    // The guest clock interpolates between host timestamps. Only the host
+    // can end the round on time, including while the host is dead.
+    if (this.online && !this.online.host) {
+      this.match.elapsed += dt;
+      this.match.timeLeft = Math.max(0, this.match.timeLeft - dt);
+    } else this.match.update(dt);
     if (this.match.ended) return;
 
     if (this.player.alive) {
@@ -719,7 +751,9 @@ export class Game {
       const canSkip = this.respawnTimer <= this.match.respawnDelay - RESPAWN_SKIP_AFTER;
       const skipped = canSkip
         && (this.input.actionPressed('jump') || this.input.actionPressed('fire'));
-      if (this.respawnTimer <= 0 || skipped) this._respawnPlayer();
+      if (this.online ? this.online.host && this.respawnTimer <= 0 : this.respawnTimer <= 0 || skipped) {
+        this._respawnPlayer();
+      }
     }
 
     this.player.update(dt, this.time);
@@ -728,7 +762,8 @@ export class Game {
     }
     this.playerTarget.sync();
     this.weapon.update(dt, this.time);
-    this.director.update(dt);
+    if (this.online) this.online.update(dt);
+    else this.director.update(dt);
     this.rigid.step(dt);
     this.combat.update(dt, this.time, this.camera);
   }
@@ -759,6 +794,9 @@ export class Game {
       const scoped = !!this.weapon.spec.zoom && this.player.adsBlend > 0.76 && this.player.alive;
       this.viewModel.root.visible = this.player.alive && !scoped;
       this.hud.setScope(scoped);
+      if (this.state === 'playing' && this.player.alive && Settings.data.enemyMarkers) {
+        this.hud.markers.update(this.director.characters, this.camera, this.world.bvh, scoped);
+      } else this.hud.markers.clear();
       if (this.towers) this.hud.updateGlints(this.director.agents, this.camera);
     } else {
       this._menuCamera(dt);
@@ -769,7 +807,10 @@ export class Game {
     this.graph.updateSkyUniforms();
     this.graph.setPointLights(this.combat.activeLights());
 
-    for (const character of this.director.characters) character.selectDetail(this.camera);
+    for (const character of this.director.characters) {
+      if (this.state === 'playing' && !this.online?.remotePaused) character.interpolatePose(alpha);
+      character.selectDetail(this.camera);
+    }
     this.graph.render(
       this.camera, this.vmCamera,
       {
@@ -917,7 +958,7 @@ export class Game {
 
     const w = this.weapon.hudState();
     this.hud.updateAmmo(w, this.player.alive && !this.grenades.blocksWeapon);
-    this.hud.radar.update(this.player, this.director.characters, this.towers, this.match.elapsed);
+    this.hud.radar.update(this.player, this.director.characters, this.towers, this.match.elapsed, this.online?.room.ping);
     if (this.state === 'playing' && this.input.action('scoreboard')) {
       if (!this.menu.boardVisible || this.match.elapsed >= this._nextBoardRefresh) {
         this._nextBoardRefresh = this.match.elapsed + .25;
@@ -948,7 +989,7 @@ export class Game {
       this.hud.setDeathFade(Math.min(0.55, (this.match.respawnDelay - this.respawnTimer) * 0.5));
       this.hud.updateRespawn(
         this.respawnTimer,
-        this.respawnTimer <= this.match.respawnDelay - RESPAWN_SKIP_AFTER
+        !this.online && this.respawnTimer <= this.match.respawnDelay - RESPAWN_SKIP_AFTER
       );
     }
 
@@ -1077,7 +1118,7 @@ export class Game {
       // so changing the sun without re-baking leaves every surface lit for the
       // old time of day. Then the uniforms have to be pushed, or the shaders
       // keep the old sun direction and the shadows point the wrong way.
-      this.graph.sky.setTimeOfDay(Settings.data.timeOfDay ?? 'day');
+      this.graph.sky.setTimeOfDay(this.online ? 'day' : Settings.data.timeOfDay ?? 'day');
       this.graph.sky.bake();
       this.graph.updateSkyUniforms();
     }
@@ -1093,7 +1134,7 @@ export class Game {
 
   /** Global keys that work in every state. */
   handleKey(code) {
-    if (!this.menu || this.menu._listening) return false;
+    if (!this.menu || this.menu._listening || this.friends?.panel.open) return false;
     if (this.menu.settingsOpen) {
       if (code !== 'Escape' && code !== 'KeyO') return false;
       this.menu.toggleSettings(false);
@@ -1116,7 +1157,7 @@ export class Game {
       if (code === 'Enter') { this.resume(); return true; }
       if (code === 'KeyQ') { this.quitToMenu(); return true; }
     }
-    if (code === 'Enter' && this.state === 'ended') { this.startMatch(); return true; }
+    if (code === 'Enter' && this.state === 'ended') { this.menu.onRestart(); return true; }
     if (code === 'KeyO' && this.menu.visible) { this.menu.toggleSettings(); return true; }
     if (code === 'Backquote') {
       this.graph.debugView = (this.graph.debugView + 1) % 10;
@@ -1126,6 +1167,8 @@ export class Game {
   }
 
   dispose() {
+    this.online?.dispose();
+    this.friends?.room?.close();
     this.loop?.stop();
     this.director.dispose();
     disposeSharedCharacterGeometry();

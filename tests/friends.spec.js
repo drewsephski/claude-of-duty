@@ -1,0 +1,67 @@
+import { test, expect } from '@playwright/test';
+import { boot } from './helpers.js';
+
+// Opt in explicitly. This test uses public signaling and two independent
+// browser profiles. No mocked game server or in-page message bridge.
+test('friends connect, trade shots, respawn and leave a private room', async ({ browser, page }) => {
+  test.skip(process.env.GAME_ONLINE !== '1', 'Requires access to the signaling service');
+  const host = await boot(page);
+  const guest = await browser.newPage({ viewport: { width: 1024, height: 768 } });
+  try {
+    await page.getByRole('button', { name: 'Play a friend' }).click();
+    const address = page.locator('.friends .address');
+    await expect(address).toHaveText(/^[a-f0-9]{16}$/);
+    const code = await address.textContent();
+    const remote = await boot(guest, '#duel=bazaar-' + code);
+    await guest.getByRole('button', { name: 'Join duel' }).click();
+    const both = fn => Promise.all([page, guest].map(fn));
+    await both(async p => {
+      const ready = p.getByRole('button', { name: 'Ready up' });
+      await expect(ready).toBeEnabled({ timeout: 42000 });
+      await ready.click();
+    });
+    await both(p => p.waitForFunction(() => window.__game.match.elapsed > 1.5));
+    const state = p => p.evaluate(() => {
+      const g = window.__game;
+      return [g.match.scores.A, g.match.scores.B, g.director.agents.length, g.director.characters.length];
+    });
+    expect(await both(state)).toEqual([[0,0,0,1], [0,0,0,1]]);
+    // Put both controllers in an open stretch and let normal aim and
+    // trigger input travel through WebRTC and the host's world raycasts.
+    await both((p, i) => p.evaluate(i => {
+      window.__harness.teleport(i ? 1.5 : -1.5, .12, -18);
+      window.__game.player.yaw = i ? Math.PI / 2 : -Math.PI / 2;
+      window.__game.player.pitch = -.10;
+    }, i));
+    await both(p => p.waitForFunction(() => Math.abs(window.__game.online.rival.position.z + 18) < .05));
+    await guest.evaluate(() => window.__harness.fire(true));
+    await page.waitForFunction(() => !window.__game.player.alive, null, { timeout: 5000 });
+    await guest.evaluate(() => window.__harness.fire(false));
+    await expect.poll(() => both(state)).toEqual([[0,1,0,1], [1,0,0,1]]);
+    await both(p => p.waitForFunction(() => window.__game.player.alive && window.__game.online.rival.alive));
+    // Reverse directions, then play to a real clock expiry and rematch.
+    await page.waitForFunction(() => window.__game.player.spawnProtect <= 0);
+    await both((p, i) => p.evaluate(i => {
+      window.__harness.teleport(i ? 1.5 : -1.5, .12, -18);
+      window.__game.player.yaw = i ? Math.PI / 2 : -Math.PI / 2;
+      window.__game.player.pitch = -.10;
+    }, i));
+    await both(p => p.waitForFunction(() => Math.abs(window.__game.online.rival.position.z + 18) < .05));
+    await page.evaluate(() => window.__harness.fire(true));
+    await guest.waitForFunction(() => !window.__game.player.alive, null, { timeout: 5000 });
+    await page.evaluate(() => { window.__harness.fire(false); window.__game.match.timeLeft = .25; });
+    await expect.poll(() => both(state)).toEqual([[1,1,0,1], [1,1,0,1]]);
+    await both(p => expect(p.locator('.board .result')).toHaveText('Draw'));
+    await both(p => p.locator('#board-again').click());
+    await both(p => p.waitForFunction(() => window.__game.match.elapsed > .2));
+    expect(await both(state)).toEqual([[0,0,0,1], [0,0,0,1]]);
+    await page.keyboard.press('Escape');
+    await guest.waitForFunction(() => window.__game.online.remotePaused);
+    await page.keyboard.press('q');
+    await expect(guest.locator('.friends .status')).toContainText(/left|disconnect|lost/i);
+    host.assertClean();
+    remote.assertClean();
+  } finally {
+    await guest.close();
+  }
+});

@@ -41,6 +41,7 @@ export class Weapon {
     this.player = player;
     this.owner = owner;
     this.onFire = null;
+    this.onRound = null;
     this.combat = combat;
 
     this.equip(CARBINE);
@@ -253,8 +254,10 @@ export class Weapon {
     this.onFire?.();
     const origin = this.player.aimOrigin(_origin);
     for (let i = 0; i < this.spec.pellets; i++) {
+      const direction = this._shotDirection();
+      this.onRound?.(origin, direction, i);
       this.combat.fireBullet({
-        origin, direction: this._shotDirection(), owner: this.owner,
+        origin, direction, owner: this.owner,
         team: this.player.team, damage: this.spec.damage, spec: this.spec,
         muzzle: this.vm.muzzleWorld, viewModel: this.vm, firstPerson: true
       });

@@ -295,7 +295,12 @@ out vec3 vNormal;
 out vec2 vUv;
 out float vLayer;
 out vec3 vTint;
+#ifdef STREET_CONTACTS
+in float aShelter;
+out float vShelter;
+#endif
 out float vWear;
+uniform bool uForward;
 out vec4 vCurClip;
 out vec4 vPrevClip;
 
@@ -313,18 +318,24 @@ void main(){
   vUv = uv;
   vLayer = aLayer;
   vTint = aTint;
+#ifdef STREET_CONTACTS
+  vShelter = aShelter;
+#endif
   vWear = aWear;
 
   vec4 clip = projectionMatrix * viewMatrix * wp;
-  vCurClip = clip;
-  mat4 prevModel = uPrevModelValid > 0.5 ? uPrevModelMatrix : modelMatrix;
+  // Only temporal and debug passes consume previous-frame positions.
+  if (!uForward) {
+    vCurClip = clip;
+    mat4 prevModel = uPrevModelValid > 0.5 ? uPrevModelMatrix : modelMatrix;
 #ifdef FOLIAGE
   // The canopy is static apart from wind. Reproject its bent position
   // so temporal AA does not see a permanent offset from the rest pose.
-  vPrevClip = uPrevViewProjection * wp;
+    vPrevClip = uPrevViewProjection * wp;
 #else
-  vPrevClip = uPrevViewProjection * prevModel * vec4(position, 1.0);
+    vPrevClip = uPrevViewProjection * prevModel * vec4(position, 1.0);
 #endif
+  }
 
 #ifndef CANOPY_SHADOW
   clip.xy += uJitter.xy * clip.w;
@@ -414,6 +425,9 @@ in vec3 vNormal;
 in vec2 vUv;
 in float vLayer;
 in vec3 vTint;
+#ifdef STREET_CONTACTS
+in float vShelter;
+#endif
 in float vWear;
 in vec4 vCurClip;
 in vec4 vPrevClip;
@@ -623,6 +637,7 @@ void main(){
   float metal = orm.b * (1.0 - dustMask * 0.5) * (1.0 - clamp(splash, 0.0, 1.0) * 0.6);
   float ao = orm.r;
 #ifdef STREET_CONTACTS
+  ao *= 1. - vShelter * .46;
   // The imported bays and truck reserve constant UVs for glass and paint.
   bool windowPane = layer >= 39. && layer <= 42. && all(lessThan(abs(vUv - .016), vec2(.0001)));
   bool windshield = layer == 37. && abs(vUv.y - .5) < .001
@@ -780,7 +795,11 @@ void main(){
   direct = mix(direct, vec3(0.0), clamp(fogAmount, 0.0, 1.0));
   ambient = mix(ambient, fog, clamp(fogAmount, 0.0, 1.0));
 
-  outDirect = vec4(uForward ? direct + ambient : direct, 0.0);
+  if (uForward) {
+    outDirect = vec4(direct + ambient, 0.);
+    return;
+  }
+  outDirect = vec4(direct, 0.);
   outAmbient = vec4(ambient, ao);
   outNormal = vec4(octEncode(N), rough, 0.25);
 

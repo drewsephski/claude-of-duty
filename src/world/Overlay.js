@@ -12,6 +12,7 @@ export function buildOverlay(world, name, populate) {
   const batch = new GeometryBuilder(soup, name);
   populate(batch);
   const mesh = new THREE.Mesh(batch.build(), world.staticMaterial);
+  world.applyShelter?.(mesh.geometry);
   world.scene.add(mesh);
   world.meshes.push(mesh);
   return { mesh, bvh: new BVH(soup) };

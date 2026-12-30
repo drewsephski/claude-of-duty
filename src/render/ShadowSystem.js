@@ -71,6 +71,8 @@ export class ShadowSystem {
     });
 
     this._swapped = [];
+    this._gl = renderer?.getContext?.();
+    this._discard = this._gl ? [this._gl.DEPTH_ATTACHMENT] : [];
     this._materials = [];
     this._actors = [];
     this._actorGeometry = [];
@@ -277,6 +279,9 @@ export class ShadowSystem {
       renderer.setRenderTarget(this.target, c);
       renderer.clear(true, true, false);
       renderer.render(scene, this.cameras[c]);
+      // The sampled shadow is stored in red. The scratch depth buffer
+      // can stay in tile memory instead of being written back per cascade.
+      if (this._gl) this._gl.invalidateFramebuffer(this._gl.FRAMEBUFFER, this._discard);
     }
 
     this._swapOut();

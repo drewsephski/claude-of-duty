@@ -7,12 +7,14 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "standalone": "npm run build && node tools/standalone.mjs",
     "preview": "vite preview --port 4319 --strictPort",
     "test": "playwright test",
     "test:install": "playwright install chromium",
     "profile": "playwright test tests/performance.spec.js --reporter=list"
   },
   "dependencies": {
+    "peerjs": "^1.5.5",
     "three": "0.180.0"
   },
   "devDependencies": {

@@ -83,6 +83,7 @@ export class Combat {
     this.onHitConfirm = null;
     this.onKill = null;
     this.onImpactSound = null;
+    this.previewOnly = false;
     this.shotsFired = 0;
 
     this._casingBodies = [];
@@ -124,7 +125,7 @@ export class Combat {
     let hitSomething = false;
 
     for (let bounce = 0; bounce <= MAX_BOUNCES; bounce++) {
-      const charHit = this._raycastCharacters(origin, dir, maxRange - travelled, shot.owner);
+      const charHit = this.previewOnly ? null : this._raycastCharacters(origin, dir, maxRange - travelled, shot.owner);
       const worldHit = this.bvh.raycast(origin, dir, maxRange - travelled, this.hit);
 
       const charT = charHit ? charHit.t : Infinity;
@@ -690,7 +691,7 @@ export class Combat {
     const density = this.quality.particleDensity;
 
     for (const c of this.characters) {
-      if (!c.alive) continue;
+      if (this.previewOnly || !c.alive || c.spawnProtected) continue;
       const d = c.position.distanceTo(position);
       if (d > GRENADE.radius) continue;
 

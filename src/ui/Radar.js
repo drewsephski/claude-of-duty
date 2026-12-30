@@ -69,7 +69,7 @@ export class Radar {
     this.reconUntil = time + 12;
   }
 
-  update(player, enemies, towers, time) {
+  update(player, enemies, towers, time, ping) {
     if (this.el.hidden || time < this.nextDraw) return;
     this.nextDraw = time + 1 / 30;
     const active = time < this.reconUntil;
@@ -77,7 +77,7 @@ export class Radar {
       for (const c of enemies) if (c.alive) this.ping(c.id, c.position, time);
       this.nextSweep = time + SWEEP;
     }
-    const area = towers ? 'OVERWATCH' : this.duel ? '1V1 DUEL' : 'SUQ AL-RIMAL';
+    const area = ping != null ? 'DUEL  ·  ' + ping + ' MS' : towers ? 'OVERWATCH' : this.duel ? '1V1 DUEL' : 'SUQ AL-RIMAL';
     const label = active ? 'RECON  ' + Math.ceil(this.reconUntil - time) + 's' : area;
     if (this.status.textContent !== label) {
       this.status.textContent = label;

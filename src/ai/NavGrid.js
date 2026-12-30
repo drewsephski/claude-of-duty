@@ -578,7 +578,7 @@ export class NavGrid {
    */
   spawnPoint(rng, out, {
     enemies = [], minEnemyDist = 22, avoid = [], minAvoidDist = 4,
-    clearance = 1.0, samples = 96
+    clearance = 1.0, samples = 96, hideFrom = null
   } = {}) {
     let best = -1, bestScore = -Infinity, bestX = 0, bestZ = 0;
 
@@ -608,7 +608,10 @@ export class NavGrid {
       // noise keeps repeat deaths from landing on the same paving slab.
       const score = Math.min(nearest, minEnemyDist * 2.2)
         + this.clearance[i] * 1.4 + rng.next() * 6;
-      if (score > bestScore) { bestScore = score; best = i; bestX = x; bestZ = z; }
+      if (score <= bestScore) continue;
+      if (hideFrom && (!this.bvh.occluded(hideFrom, _spawnProbe.set(x, this.height[i] + 1.8, z)) ||
+          !this.bvh.occluded(hideFrom, _spawnProbe.set(x, this.height[i] + .9, z)))) continue;
+      bestScore = score; best = i; bestX = x; bestZ = z;
     }
 
     if (best < 0) return null;
@@ -679,3 +682,5 @@ const _raw = [];
 const _corners = [];
 const _a = new THREE.Vector3();
 const _b = new THREE.Vector3();
+
+const _spawnProbe = new THREE.Vector3();

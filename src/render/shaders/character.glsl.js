@@ -33,6 +33,7 @@ out vec2 vUv;
 flat out float vLayer;
 out vec3 vTint;
 out float vWear;
+uniform bool uForward;
 out vec4 vCurClip;
 out vec4 vPrevClip;
 
@@ -42,14 +43,12 @@ void main(){
   vBone = b;
   mat4 bone = uBones[b];
   vec4 wp = bone * vec4(position, 1.0);
-  vec4 previous = uPrevBones[b] * vec4(position, 1.);
   vec3 n = mat3(bone) * normal;
   float weight = aBlend.y / 255.;
   if (weight > 0.) {
     int other = int(aBlend.x);
     vec4 local = vec4(position, 1.);
     wp = mix(wp, uBones[other] * local, weight);
-    previous = mix(previous, uPrevBones[other] * local, weight);
     n = mix(n, mat3(uBones[other]) * normal, weight);
   }
   vWorldPos = wp.xyz;
@@ -60,8 +59,14 @@ void main(){
   vWear = aWear;
 
   vec4 clip = projectionMatrix * viewMatrix * wp;
-  vCurClip = clip;
-  vPrevClip = uPrevViewProjection * previous;
+  if (!uForward) {
+    vec4 previous = uPrevBones[b] * vec4(position, 1.);
+    if (weight > 0.) {
+      previous = mix(previous, uPrevBones[int(aBlend.x)] * vec4(position, 1.), weight);
+    }
+    vCurClip = clip;
+    vPrevClip = uPrevViewProjection * previous;
+  }
 
   clip.xy += uJitter.xy * clip.w;
   gl_Position = clip;
@@ -157,9 +162,15 @@ void main(){
 
   vec3 direct = s.direct;
   vec3 ambient = s.ambient;
+  // The woven identification bands retain their dye under the covered
+  // stalls. A grazing sky reflection separates cloth from dark shopfronts.
+  if (vLayer == 11.) {
+    ambient += vTint * (.038 + .09 * shIrradiance(vec3(0.,1.,0.))) * orm.r;
+  }
   if (vLayer == 25. || vLayer == 17.) {
     float nap = pow(max(0., 1. - abs(dot(N, V))), 4.) * orm.r * rough;
-    ambient += nap * (.035 + albedo * .24) * shIrradiance(N);
+    vec3 rim = shIrradiance(normalize(N + vec3(0.,.65,0.)));
+    ambient += nap * (.061 + albedo * .35) * rim;
   }
   if (vLayer == 14. && vWear < .05) {
     // The wraparound lenses reflect a thin horizon beneath the sky.
@@ -177,7 +188,11 @@ void main(){
   direct = mix(direct, vec3(0.0), fogAmount);
   ambient = mix(ambient, uFogColor, fogAmount);
 
-  outDirect = vec4(uForward ? direct + ambient : direct, 0.0);
+  if (uForward) {
+    outDirect = vec4(direct + ambient, 0.);
+    return;
+  }
+  outDirect = vec4(direct, 0.);
   outAmbient = vec4(ambient, orm.r);
   outNormal = vec4(octEncode(N), rough, 0.25);
 

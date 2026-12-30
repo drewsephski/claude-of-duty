@@ -88,6 +88,8 @@ export class Character {
     this._prevBones = [];
     for (let i = 0; i < BONE_COUNT; i++) this._prevBones.push(new THREE.Matrix4());
     this._bones = this._prevBones.map(() => new THREE.Matrix4());
+    this._lastTick = this._bones.map(() => new THREE.Matrix4());
+    this._display = this._bones.map(() => new THREE.Matrix4());
     this.material.uniforms.uBones.value = this._bones;
     this.material.uniforms.uPrevBones.value = this._prevBones;
     if (shadowSystem) {
@@ -192,6 +194,10 @@ export class Character {
       if (this.deathTime > 45) this.mesh.visible = false;
     }
 
+    const scratch = this._lastTick;
+    this._lastTick = this._bones;
+    this._bones = scratch;
+    this.material.uniforms.uBones.value = this._bones;
     for (let i = 0; i < BONE_COUNT; i++) {
       this._bones[i].multiplyMatrices(this.rig.matrices[i], inverseBind[i]);
     }
@@ -199,6 +205,7 @@ export class Character {
     // On the first pose after a spawn there is no history, and an identity
     // previous pose would smear the whole body across the motion buffer.
     if (this._poseHistory === false) {
+      for (let i = 0; i < BONE_COUNT; i++) this._lastTick[i].copy(this._bones[i]);
       this.commitPose();
       this._poseHistory = true;
     }
@@ -215,10 +222,23 @@ export class Character {
     this.mesh.geometry = distanceSq > threshold * threshold ? this.models.far : this.models.near;
   }
 
+  // Sample the same two 120 Hz ticks as the camera. Interpolate skinned
+  // vertex positions by blending their transforms, including for shadows.
+  // Keep the simulation matrices untouched for hit tests and wound placement.
+  interpolatePose(alpha) {
+    for (let i = 0; i < BONE_COUNT; i++) {
+      const from = this._lastTick[i].elements, to = this._bones[i].elements;
+      const out = this._display[i].elements;
+      for (let k = 0; k < 16; k++) out[k] = from[k] + alpha * (to[k] - from[k]);
+    }
+    this.material.uniforms.uBones.value = this._display;
+  }
+
   // Motion vectors compare displayed frames, even when a frame spans
   // several simulation steps or none at all.
   commitPose() {
-    for (let i = 0; i < BONE_COUNT; i++) this._prevBones[i].copy(this._bones[i]);
+    const displayed = this.material.uniforms.uBones.value;
+    for (let i = 0; i < BONE_COUNT; i++) this._prevBones[i].copy(displayed[i]);
   }
 
   _groundAt(x, z) {

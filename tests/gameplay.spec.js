@@ -245,7 +245,7 @@ test.describe('slide', () => {
       // fails as "the lane is no longer clear" rather than "the slide broke"
       // if the generator ever puts something in the way.
       const HEADING = 0;   // yaw 0 => forward is -Z, straight down the lane
-      const Z = 14;
+      const Z = 16;
       const RADIUS = 0.34;  // the controller's, so this measures a body not a ray
 
       const Vec = p.eye.constructor;
@@ -571,11 +571,12 @@ test.describe('respawn', () => {
    * opposition, standing in a building.
    */
   test('nobody starts the match indoors', async ({ page }) => {
-    await boot(page, '?auto=1');
-    await settle(page, 2000);
+    await boot(page);
 
     const start = await page.evaluate(() => {
       const g = window.__game;
+      // Inspect the actual spawn before the first patrol tick.
+      g.startMatch();
       const Vec = g.player.eye.constructor;
       const up = new Vec(0, 1, 0);
       const pb = g.world.playBounds;

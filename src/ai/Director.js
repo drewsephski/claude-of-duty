@@ -12,7 +12,7 @@ import { Character } from '../game/Character.js';
  * no perceptible gain.
  */
 
-const SENSE_HZ = 12;
+const SCAN_GROUPS = 6; // 20 visibility checks per second per agent at 120 Hz
 
 export class Director {
   constructor({ scene, nav, bvh, factory, rng, shadowSystem, prevViewProjection, combat, audio }) {
@@ -33,6 +33,7 @@ export class Director {
     this.towers = false;
     this.duel = null;
     this._senseCursor = 0;
+    this._contexts = { A: { enemies: [], allies: this.teams.A }, B: { enemies: [], allies: this.teams.B } };
     this._respawnQueue = [];
     this.respawnDelay = 5.5;
     this.spawnPoints = { A: [], B: [] };
@@ -51,11 +52,10 @@ export class Director {
     this.player = playerCharacter;
   }
 
-  createAgent(team, skill, squad) {
-    const id = this.agents.length + 1;
-    const rng = this.rng.fork(id * 977);
+  createCharacter(team, variant) {
+    const id = this.characters.length + 1;
     const character = new Character({
-      id, team, variant: this.towers ? 3 : id % 3,
+      id, team, variant,
       factory: this.factory,
       bvh: this.bvh,
       prevViewProjection: this.prevViewProjection,
@@ -64,6 +64,14 @@ export class Director {
     this.scene.add(character.mesh);
     this.combat?.registerCharacter(character);
 
+    this.characters.push(character);
+    return character;
+  }
+
+  createAgent(team, skill, squad) {
+    const id = this.agents.length + 1;
+    const character = this.createCharacter(team, this.towers ? 3 : id % 3);
+    const rng = this.rng.fork(id * 977);
     const agent = new Agent({ character, nav: this.nav, bvh: this.bvh, rng, skill, squad });
     character.onDamaged = (amount, info) => {
       agent.onDamaged(info);
@@ -85,7 +93,8 @@ export class Director {
       this.onAgentFire?.(self.character.id, origin);
       const spec = this.towers ? MARKSMAN_ROUND : AI_ROUND;
       this.combat?.fireBullet({
-        origin, direction: dir, owner: self.character, damage: spec.damage,
+        origin, direction: dir, owner: self.character,
+        damage: this.towers ? spec.damage : spec.damage * (1 - .33 * self.inexperience),
         muzzle: origin, firstPerson: false, spec
       });
       this.combat?.spawnMuzzleFlash(origin, dir, false);
@@ -98,7 +107,6 @@ export class Director {
     };
 
     this.agents.push(agent);
-    this.characters.push(character);
     this.teams[team].push(agent);
     return agent;
   }
@@ -137,6 +145,19 @@ export class Director {
       if (a !== agent && a.character.alive) avoid.push(a.controller.position);
     }
 
+    // Never materialise in the surviving player's sight. If the sample
+    // misses every safe cell, leave the body down and retry shortly.
+    const hideFrom = !initial && this.player?.alive ? this.player.getEyePosition(_eye) : null;
+    if (hideFrom) {
+      const point = this.nav.spawnPoint(this.rng, _spawn, {
+        enemies, avoid, minEnemyDist: 22, samples: 256, clearance: .85, hideFrom
+      });
+      if (!point) return false;
+      point.y += .05;
+      agent.spawn(point, this.rng.next() * Math.PI * 2);
+      return true;
+    }
+
     const point =
       this.nav.spawnPoint(this.rng, _spawn, { enemies, avoid, minEnemyDist: 26 })
       ?? this.nav.spawnPoint(this.rng, _spawn, { enemies, avoid, minEnemyDist: 14, samples: 192 })
@@ -167,16 +188,15 @@ export class Director {
   }
 
   _enemiesOf(team) {
-    const list = [];
+    const list = this._contexts[team].enemies;
+    list.length = 0;
     for (const c of this.characters) if (c.team !== team) list.push(c);
     if (this.player && this.player.team !== team) list.push(this.player);
     return list;
   }
 
   _alliesOf(team) {
-    const list = [];
-    for (const a of this.agents) if (a.character.team === team) list.push(a);
-    return list;
+    return this.teams[team];
   }
 
   /** Gunfire is heard by everyone in range, friend or foe. */
@@ -208,8 +228,8 @@ export class Director {
       const entry = this._respawnQueue[i];
       entry.time -= dt;
       if (entry.time <= 0) {
-        this.respawn(entry.agent);
-        this._respawnQueue.splice(i, 1);
+        if (this.respawn(entry.agent) === false) entry.time = .3;
+        else this._respawnQueue.splice(i, 1);
       }
     }
 
@@ -238,18 +258,14 @@ export class Director {
     }
 
     // ------------------------------------------------------------ think
-    const teamACache = this._enemiesOf('A');
-    const teamBCache = this._enemiesOf('B');
-    const alliesA = this._alliesOf('A');
-    const alliesB = this._alliesOf('B');
-
+    this._enemiesOf('A');
+    this._enemiesOf('B');
+    this._senseCursor = (this._senseCursor + 1) % SCAN_GROUPS;
     for (const agent of this.agents) {
-      const team = agent.character.team;
-      agent.update(dt, {
-        enemies: team === 'A' ? teamACache : teamBCache,
-        allies: team === 'A' ? alliesA : alliesB,
-        grenades: this.combat?.liveGrenades ?? EMPTY
-      });
+      const ctx = this._contexts[agent.character.team];
+      ctx.grenades = this.combat?.liveGrenades ?? EMPTY;
+      ctx.scan = agent.character.id % SCAN_GROUPS === this._senseCursor;
+      agent.update(dt, ctx);
     }
   }
 
@@ -288,5 +304,5 @@ const AI_ROUND = {
 
 const MARKSMAN_ROUND = { ...AI_ROUND, damage: 63, headMultiplier: 1.7, falloffStart: 100, falloffEnd: 220 };
 export { AI_ROUND };
-const _spawn = new THREE.Vector3();
+const _spawn = new THREE.Vector3(), _eye = new THREE.Vector3();
 const EMPTY = [];
