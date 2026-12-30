@@ -492,7 +492,11 @@ void main(){
     // so they have to be linearised before the PBR pass ever sees them.
     vec3 srgb = clamp(albedoFn(uv, uLayer, h), 0.0, 1.0);
     vec3 lin = mix(srgb / 12.92, pow((srgb + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), srgb));
-    outColor = vec4(lin, 1.0);
+    // The opaque steel layer can carry a filtered burnishing mask. Bake
+    // the anisotropic grain before mip generation instead of during recoil.
+    float mask = 1.;
+    if (uLayer == 14) mask = smoothstep(.49,.74,fbm(uv * vec2(7.,85.),3,.55));
+    outColor = vec4(lin, mask);
   } else if(uOutput == 1){
     // Central differences: a forward difference biases the relief a half texel
     // toward the light and makes fine grain look like it is lit from one side.

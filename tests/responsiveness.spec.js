@@ -164,3 +164,36 @@ test('camera cuts and zero-step frames keep the pending ray, with bounded hip sw
   expect(result.after).toBe(0);
   session.assertClean();
 });
+
+test('a flick survives a cooldown tick and is consumed once by the shot or view', async ({ page }) => {
+  const session = await boot(page, '?auto=1&quality=3');
+  const result = await page.evaluate(() => {
+    const g = window.__game;
+    const { loop, input, player, weapon, camera } = g;
+    loop.stop();
+    player.spawnProtect = 100;
+    const dt = 1 / 120;
+    const direction = camera.position.clone();
+    const yaw = d => Math.atan2(-d.x, -d.z);
+    const shots = [], targets = [];
+    weapon.currentSpread = () => 0;
+    weapon.onRound = (_, d) => { shots.push(yaw(d)); };
+    for (const present of [false, true]) {
+      g._render(dt, 1);
+      weapon.fireTimer = dt * 1.5;
+      input.inject({ look: { x: 60 } });
+      input.inject({ button: 0, down: true });
+      const press = yaw(camera.getWorldDirection(direction)) - input.fireLook.x * player.lookScale;
+      input.inject({ button: 0, down: false });
+      g._fixedUpdate(dt);
+      if (present) g._render(dt, 1);
+      targets.push(present ? yaw(camera.getWorldDirection(direction)) : press);
+      g._fixedUpdate(dt);
+    }
+    return { shots, targets, remaining: weapon.lookX };
+  });
+  expect(result.shots).toHaveLength(2);
+  result.shots.forEach((shot, i) => expect(Math.sin(shot - result.targets[i])).toBeCloseTo(0, 6));
+  expect(result.remaining).toBe(0);
+  session.assertClean();
+});

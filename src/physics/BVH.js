@@ -172,6 +172,7 @@ export class BVH {
     this._updateBounds(0);
     if (n > 0) this._subdivide(0, 0);
 
+    this.centroids = null; // Only needed to partition the tree during construction.
     this._stack = new Int32Array(128);
     this.buildStats = { triangles: n, nodes: this.nodesUsed };
   }
@@ -423,7 +424,15 @@ export class BVH {
         continue;
       }
       const first = this.nodeLeft[node];
-      for (let i = 0; i < count; i++) visit(this.triIndices[first + i]);
+      // Leaf bounds cover several faces. Reject unrelated triangles before
+      // spending a contact slot or solving a capsule against them.
+      const tb = this.triBounds;
+      for (let i = 0; i < count; i++) {
+        const tri = this.triIndices[first + i], t = tri * 6;
+        if (tb[t] > maxx || tb[t+3] < minx || tb[t+1] > maxy || tb[t+4] < miny ||
+            tb[t+2] > maxz || tb[t+5] < minz) continue;
+        visit(tri);
+      }
     }
   }
 

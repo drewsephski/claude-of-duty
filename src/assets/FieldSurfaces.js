@@ -12,6 +12,8 @@ uniform int uOutput;
 uniform vec3 uTint;
 uniform bool uPickup;
 uniform bool uSuit;
+uniform bool uGlove;
+uniform bool uBark;
 uniform bool uWeapon;
 ${GLSL_NOISE}
 
@@ -60,6 +62,18 @@ void main() {
       dye *= 1. - .56 * smoothstep(.59,.63,pattern);
       c *= mix(vec3(.78), dye, panel);
       sampleColor.a = panel;
+    }
+    if (uBark) {
+      // Break up the repeated pale plates in the trunk scan. Weathering
+      // follows the grain and the original seams remain recessed.
+      float grain = tfbm(vUv * vec2(72., 9.), 9., 4, .55);
+      float patina = tfbm(vUv * 5., 5., 3, .6);
+      vec3 wood = mix(vec3(.066,.041,.021), vec3(.23,.19,.14), grain);
+      c = mix(c * vec3(.52,.46,.39), wood, .35 + patina * .25);
+    }
+    if (uGlove) {
+      float field = vnoise(vUv * 19.) + .32 * vnoise(vUv * 53.);
+      sampleColor.a = smoothstep(.54, .65, field);
     }
   }
   // Bake handling marks into the source UVs before mip filtering. Dry
@@ -142,6 +156,7 @@ export function loadSurfaces(layer) {
 
   const pass = new FullscreenPass(COPY, {
     uPickup: { value: false }, uWeapon: { value: false }, uSuit: { value: false },
+    uGlove: { value: false }, uBark: { value: false },
     uSource: { value: null }, uOutput: { value: 0 }, uTint: { value: new THREE.Vector3() }
   });
   const ready = Promise.all([...images.values()].map(img => img.decode()));
@@ -156,6 +171,8 @@ export function loadSurfaces(layer) {
       texture.needsUpdate = true;
       pass.uniforms.uWeapon.value = index >= layer.PISTOL && index <= layer.SHOTGUN && index !== layer.SUIT;
       pass.uniforms.uSuit.value = index === layer.SUIT;
+      pass.uniforms.uBark.value = index === layer.TRUNK;
+      pass.uniforms.uGlove.value = index === layer.GEAR_CLOTH;
       pass.uniforms.uPickup.value = index === layer.PICKUP;
       pass.uniforms.uSource.value = texture;
       pass.uniforms.uTint.value.fromArray(tint);

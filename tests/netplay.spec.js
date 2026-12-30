@@ -230,3 +230,37 @@ test('asymmetric links tolerate reorder, a loss burst and an outage in opposite 
     expect(last).toBeCloseTo(359 / 12);
   }
 });
+
+test('continuous packets after a long outage drain the backlog without restarting turns', () => {
+  const motion = new MotionBuffer();
+  const sprint = stamp => ({ ...pose(stamp, stamp * 1.5), p: [8 * stamp, 0, 0], lean: stamp / 10 });
+  motion.push(sprint(1), 1);
+  motion.sample(.8);
+  let lastX = motion.position.x, yaw = motion.yaw, maxTurn = 0, maxStep = 0;
+  for (let i = 0; i < 168; i++) {
+    const stamp = 1.8 + i / 120;
+    if (i % 2 === 0) motion.push(sprint(stamp), stamp);
+    motion.sample(1 / 120);
+    maxTurn = Math.max(maxTurn, Math.abs(motion.yaw - yaw));
+    maxStep = Math.max(maxStep, motion.position.x - lastX);
+    if (motion.position.x < lastX) throw new Error('Backtracking after outage');
+    lastX = motion.position.x;
+    yaw = motion.yaw;
+  }
+  expect(maxStep).toBeLessThan(.16);
+  expect(maxTurn).toBeLessThan(.04);
+  expect(motion.latest - motion.cursor).toBeLessThan(.1);
+});
+
+test('recovery starts at the displayed orientation, including across the yaw seam', () => {
+  const motion = new MotionBuffer();
+  motion.push(pose(1, Math.PI - .2), 1);
+  motion.push({ ...pose(1.08, -Math.PI + .2), pitch: .7, lean: 1 }, 1.08);
+  motion.sample(.01);
+  const { yaw, pitch, lean } = motion;
+  motion.push(pose(1.6, -Math.PI + .4), 1.6);
+  motion.sample(0);
+  expect(motion.yaw).toBeCloseTo(yaw);
+  expect(motion.pitch).toBeCloseTo(pitch);
+  expect(motion.lean).toBeCloseTo(lean);
+});

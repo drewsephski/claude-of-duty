@@ -1,6 +1,6 @@
 # Native Retina profiling
 
-See the [gameplay and frame pacing follow-up](SMOOTHNESS.md) for the newer measurements.
+See the [latest native pacing and duel results](PACING.md) and [earlier gameplay measurements](SMOOTHNESS.md).
 
 ## Reproduce
 

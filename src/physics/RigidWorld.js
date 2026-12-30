@@ -249,7 +249,8 @@ export class RigidWorld {
   /** Body vs static triangle soup — positional correction plus impulse. */
   _resolveStatic(b, dt) {
     const soup = this.bvh.soup;
-    const r = b.radius;
+    const margin = b.shape === SHAPE.SPHERE ? 0 : .012;
+    const r = b.radius + margin;
     this._triCount = 0;
     const tris = this._tris;
     this.bvh.overlapBox(
@@ -278,7 +279,7 @@ export class RigidWorld {
         _support.copy(_local).applyQuaternion(b.quaternion).add(b.position);
         closestPointOnTriangleSoup(soup, tri, _support.x, _support.y, _support.z, _tp);
         _n.subVectors(_support, _tp);
-        localR = 0.012;
+        localR = margin;
         px = _tp.x; py = _tp.y; pz = _tp.z;
       }
 

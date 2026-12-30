@@ -111,3 +111,32 @@ test('district culling preserves pixels through turns, zoom and building corners
   expect(result.changed).toBe(0);
   session.assertClean();
 });
+
+test('native weapon and glass share a depth range in front of the street and restore GL state', async ({ page }) => {
+  const session = await boot(page, '?auto=1&quality=3&dynres=0');
+  const ranges = await page.evaluate(() => {
+    const { loop, renderer, scenes, camera, vmCamera, graph } = window.__game;
+    loop.stop();
+    const gl = renderer.getContext();
+    const read = () => Array.from(gl.getParameter(gl.DEPTH_RANGE));
+    const ranges = {};
+    const render = renderer.render;
+    renderer.render = function(scene, eye) {
+      if (eye === camera || eye === vmCamera) {
+        for (const [key, value] of Object.entries(scenes)) {
+          if (scene === value) ranges[key] = read();
+        }
+      }
+      return render.call(this, scene, eye);
+    };
+    graph.render(camera, vmCamera, scenes, 1/60);
+    ranges.after = read();
+    renderer.render = render;
+    return ranges;
+  });
+  expect(ranges.viewmodel).toEqual(ranges.viewmodelTransparent);
+  expect(ranges.viewmodel[1]).toBeLessThan(ranges.world[0]);
+  expect(ranges.world[1]).toBe(1);
+  expect(ranges.after).toEqual([0, 1]);
+  session.assertClean();
+});

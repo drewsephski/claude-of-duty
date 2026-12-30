@@ -771,14 +771,13 @@ void main(){
   }
   if (uViewmodelLight > 0. && layer == 14.) {
     // Burnishing follows local surface UVs so it stays put during recoil.
-    float polish = smoothstep(.49,.74,fbm(vUv * vec2(7.,85.),3,.55));
-    rough = mix(rough,.32,polish*.76);
+    float polish = alb.a;
+    rough = mix(rough,.32,polish*.76 * ao);
     albedo *= .57 + .34 * polish;
   }
   if (uViewmodelLight > 0. && layer == 17.) {
     // Vary the dye within the weave without tinting the rubber panels.
-    float field = vnoise(vUv * 19.) + .32 * vnoise(vUv * 53.);
-    albedo *= mix(.42, 1.3, smoothstep(.54, .65, field));
+    albedo *= mix(.42, 1.3, alb.a);
   }
 
   vec3 mapN = nrm.xyz * 2.0 - 1.0;
@@ -904,7 +903,16 @@ void main(){
     float skyStrip = smoothstep(.48, .93, reflected.y);
     // Soft warm paving below and a cooler sky above the roof line.
     // Grazing reflections pick out the sight, barrel and receiver edges.
-    float rim = pow(clamp(1. - dot(N,V), 0., 1.), 4.);
+    float rim = clamp(1. - dot(N,V), 0., 1.);
+    rim *= rim;
+    rim *= rim;
+#ifdef LOCAL_PROBE
+    // The brushed finish reflects the opening above the street. Suppress
+    // the studio strip on metal facing a nearby wall or ceiling.
+    float cover = clamp(uLocalProbe.x + dot(reflected.xz, uLocalProbe.yz), 0., 1.);
+    skyStrip *= 1. - .84 * cover;
+    rim *= 1. - .52 * cover;
+#endif
     vec3 horizon = mix(vec3(.34,.23,.14), vec3(.64,.79,1.), smoothstep(.04,.48,reflected.y));
     ambient += horizon * fillLum * ao * (.024 + .21 * rim) * (1. - rough) * (.42 + .58 * metal);
     ambient += fillLum * ao * (albedo * (.43 * wrap * (1. - .64 * metal))

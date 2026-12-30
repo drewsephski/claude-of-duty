@@ -13,6 +13,8 @@ export class MotionBuffer {
   clear() {
     this.frames.length = 0;
     this.cursor = this.latest = -1;
+    this.recoveryEnd = -1;
+    this.sampled = false;
     this.jitter = 0;
     this.delay = .038;
     this.interval = .025;
@@ -27,7 +29,7 @@ export class MotionBuffer {
     if (!held) {
       this.position.fromArray(frame.p);
       this.cursor = stamp;
-    } else if (gap > .25 || stamp - this.cursor > .34 || path) {
+    } else if (gap > .25 || path || (this.cursor >= this.recoveryEnd && stamp - this.cursor > .34)) {
       this.recover(frame, path);
     } else {
       const variation = Math.abs(arrival - this.arrival - gap);
@@ -41,7 +43,8 @@ export class MotionBuffer {
     this.latest = stamp;
     this.arrival = arrival;
     this.frames.push(frame);
-    if (this.frames.length > 32) this.frames.shift();
+    // Leave room for 450 ms of 60 Hz packets plus validated route corners.
+    if (this.frames.length > 64) this.frames.shift();
     return true;
   }
 
@@ -50,7 +53,14 @@ export class MotionBuffer {
   // Only rebuild the timeline on loss, never on the steady path.
   recover(frame, path) {
     const held = this.frames.at(-1);
-    const route = [{ ...held, p: this.position.toArray(), v: undefined }];
+    // The newest packet can be several turns ahead of the rendered pose.
+    const start = this.sampled ? this : this.frames[0];
+    const route = [{
+      stamp: this.cursor, p: this.position.toArray(), yaw: start.yaw,
+      pitch: start.pitch, lean: start.lean, reload: start.reload,
+      crouch: start.crouch, sliding: start.sliding, sprinting: start.sprinting,
+      aiming: start.aiming, grounded: start.grounded, surface: start.surface
+    }];
     for (const queued of this.frames) {
       if (queued.stamp > this.cursor) route.push({ ...queued, v: undefined });
     }
@@ -64,6 +74,7 @@ export class MotionBuffer {
     }
     const duration = Math.min(.45, frame.stamp - this.cursor, Math.max(.12, length / 13));
     this.cursor = frame.stamp - duration;
+    this.recoveryEnd = frame.stamp;
     this.delay = Math.max(this.delay, .06);
     route[0].stamp = this.cursor;
     this.frames.length = 0;
@@ -84,7 +95,10 @@ export class MotionBuffer {
     // Reserve a couple of packets for jitter. Hold the last known point if
     // the link stalls, so extrapolation cannot carry a player through cover.
     const error = this.latest - this.cursor - this.delay;
-    const rate = 1 + MathUtils.clamp(error * 5, -.12, .15);
+    // Drain large backlogs faster so shots can use the host's rewind
+    // window again. Keep the small drift correction unchanged on clean links.
+    const catchUp = MathUtils.clamp((error - .10) * 2, 0, .17);
+    const rate = 1 + MathUtils.clamp(error * 5, -.12, .15 + catchUp);
     this.cursor = Math.min(this.latest, this.cursor + dt * rate);
     while (frames.length > 1 && frames[1].stamp <= this.cursor) frames.shift();
     const a = frames[0], b = frames[1] ?? a;
@@ -121,6 +135,7 @@ export class MotionBuffer {
     this.grounded = a.grounded;
     this.surface = a.surface;
     this.reload = a.reload < 0 || b.reload < 0 ? a.reload : MathUtils.lerp(a.reload, b.reload, t);
+    this.sampled = true;
     return this;
   }
 }

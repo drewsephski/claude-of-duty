@@ -12,6 +12,10 @@ import { closestPointOnTriangleSoup, closestPointOnSegment, RayHit } from './BVH
 
 const MAX_DEPEN_ITERS = 6;
 const SKIN = 0.008;
+const PROBES = Array.from({ length: 5 }, (_, i) => {
+  const angle = i / 5 * Math.PI * 2;
+  return i === 4 ? { x: 0, z: 0 } : { x: Math.cos(angle), z: Math.sin(angle) };
+});
 
 export class CharacterController {
   constructor(bvh, { radius = 0.34, height = 1.78, crouchHeight = 1.18, stepOffset = 0.42, slopeLimit = 48 } = {}) {
@@ -36,6 +40,7 @@ export class CharacterController {
     this.slideDirection = new THREE.Vector3();
     this._contactTris = [];
     this._contactCount = 0;
+    this._visitTriangle = tri => { this._contactTris[this._contactCount++] = tri; };
   }
 
   setHeight(h) { this.height = h; }
@@ -55,10 +60,7 @@ export class CharacterController {
     const miny = py - expand, maxy = py + this.height + expand;
     const minz = pz - r, maxz = pz + r;
     this._contactCount = 0;
-    const list = this._contactTris;
-    this.bvh.overlapBox(minx, miny, minz, maxx, maxy, maxz, (tri) => {
-      list[this._contactCount++] = tri;
-    });
+    this.bvh.overlapBox(minx, miny, minz, maxx, maxy, maxz, this._visitTriangle);
   }
 
   /**
@@ -133,11 +135,9 @@ export class CharacterController {
     const probeLen = snap ? 0.36 : 0.06;
     let bestT = Infinity, hitAny = false;
     _down.set(0, -1, 0);
-    for (let i = 0; i < 5; i++) {
-      const a = (i / 5) * Math.PI * 2;
-      const ox = i === 4 ? 0 : Math.cos(a) * r;
-      const oz = i === 4 ? 0 : Math.sin(a) * r;
-      _origin.set(pos.x + ox, pos.y + probeHeight, pos.z + oz);
+    for (let i = 0; i < PROBES.length; i++) {
+      const probe = PROBES[i];
+      _origin.set(pos.x + probe.x * r, pos.y + probeHeight, pos.z + probe.z * r);
       const h = this.bvh.raycast(_origin, _down, probeHeight + probeLen, _hit);
       if (h.hit && h.normal.y >= this.slopeLimitCos) {
         const t = h.t - probeHeight;

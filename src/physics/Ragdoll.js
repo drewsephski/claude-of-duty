@@ -77,7 +77,11 @@ export class Ragdoll {
     this.sleepTimer = 0;
     this.age = 0;
     this.maxAge = 16;
-    this._tris = [];
+    this._tris = new Uint32Array(24);
+    this._triCount = 0;
+    this._visitTriangle = tri => {
+      if (this._triCount < this._tris.length) this._tris[this._triCount++] = tri;
+    };
     this.links = [...BONES, ...STRUTS].map(link => [...link]);
     this.bounds = new THREE.Box3();
     this.groundedTimer = 0;
@@ -205,14 +209,14 @@ export class Ragdoll {
       const i3 = i * 3;
       const radius = RADII[i];
       const x = p[i3], y = p[i3 + 1], z = p[i3 + 2];
-      let count = 0;
+      this._triCount = 0;
       const tris = this._tris;
       this.bvh.overlapBox(
         x - radius, y - radius, z - radius,
         x + radius, y + radius, z + radius,
-        (t) => { if (count < 24) tris[count++] = t; }
+        this._visitTriangle
       );
-      for (let c = 0; c < count; c++) {
+      for (let c = 0; c < this._triCount; c++) {
         closestPointOnTriangleSoup(soup, tris[c], p[i3], p[i3 + 1], p[i3 + 2], _cp);
         _d.set(p[i3] - _cp.x, p[i3 + 1] - _cp.y, p[i3 + 2] - _cp.z);
         const dist = _d.length();

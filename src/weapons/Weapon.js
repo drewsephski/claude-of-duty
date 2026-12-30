@@ -100,16 +100,20 @@ export class Weapon {
 
   setTrigger(down, pressed = down && !this.triggerHeld, look = null) {
     this.triggerHeld = down;
-    this.lookX = this.lookY = 0;
     if (pressed) {
       this.triggerPulled = true;
-      if (look) {
-        this.lookX = look.x * this.player.lookScale;
-        this.lookY = look.y * this.player.lookScale;
-      }
+      this.lookX = look ? look.x * this.player.lookScale : 0;
+      this.lookY = look ? look.y * this.player.lookScale : 0;
       if (this.player.sprinting) this.raiseTime = .075;
     }
     this.player.wantsFire = down || this.bufferTime > 0 || this.burstRemaining > 0;
+  }
+
+  // Multiple simulation ticks can run before one presentation. A buffered
+  // press keeps its pre-click look until the shot or the new view consumes it.
+  setAimCamera(camera) {
+    this.aimCamera = camera;
+    this.lookX = this.lookY = 0;
   }
 
   canFire() {
@@ -283,6 +287,7 @@ export class Weapon {
         muzzle: this.vm.muzzleWorld, viewModel: this.vm, firstPerson: true
       });
     }
+    this.lookX = this.lookY = 0;
     this.player.addRecoil(vert * kick, horiz * kick, 0.68);
     this.player.pitchKick.nudge(vert * kick * 5.5);
     this.player.yawKick.nudge(horiz * kick * 4.0);

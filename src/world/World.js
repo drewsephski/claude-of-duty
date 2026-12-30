@@ -14,7 +14,9 @@ export function staticCells(batch, applyShelter = null) {
   const source = batch.build();
   applyShelter?.(source);
   if (!['props', 'ground', 'foliage', 'perimeter', 'clutter', 'market'].includes(batch.name)) return [source];
-  const cellSize = batch.name === 'ground' ? 32 : 20;
+  // Distant scenery never casts into the playable area. Coarser cells
+  // amortize draw submission while retaining tight bounds on each batch.
+  const cellSize = batch.name === 'perimeter' ? 64 : batch.name === 'ground' ? 32 : 20;
   const cells = new Map();
   const point = new THREE.Vector3();
   const { position } = source.attributes;

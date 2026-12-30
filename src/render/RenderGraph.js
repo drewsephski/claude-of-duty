@@ -484,46 +484,52 @@ export class RenderGraph {
     // --------------------------------------------------------------- shadows
     this.shadows.update(camera, this.sky.sunDirection);
     this.shadows.render(scenes.world, this.sky.sunDirection);
-    timers?.pass('geometry');
+    const weaponVisible = scenes.viewmodel?.visible;
+    const opticVisible = weaponVisible && scenes.viewmodelTransparent?.children.length;
+    const gl = renderer.getContext();
+    const splitDepth = forward && weaponVisible;
     const sceneTarget = forward ? this.hdrTarget : this.gbuffer;
     renderer.setRenderTarget(sceneTarget);
     renderer.setClearColor(0x000000, 0);
     renderer.autoClear = false;
     renderer.clear(true, true, false);
-    renderer.render(scenes.world, camera);
-    timers?.pass('sky');
-    // Draw the sky at the far plane so opaque geometry rejects covered pixels.
-    this.sky.renderSky(camera, this.prevViewProjection, sceneTarget);
+    // Native never samples scene depth. Reserve the nearest eighth for
+    // the gun and its glass, leaving the world behind it without a mid-pass
+    // clear. Opaque weapon pixels can now reject street and smoke fragments.
+    try {
+      if (splitDepth) {
+        timers?.pass('weapon');
+        gl.depthRange(0, .125);
+        renderer.render(scenes.viewmodel, viewmodelCamera);
+        gl.depthRange(.126, 1);
+      }
+      timers?.pass('geometry');
+      renderer.render(scenes.world, camera);
+      timers?.pass('sky');
+      this.sky.renderSky(camera, this.prevViewProjection, sceneTarget);
 
-    // Native has lit colour already. Test smoke and tracers against the
-    // street before clearing depth for the narrower weapon camera.
-    if (forward) timers?.pass('transparency');
-    const hasEffects = scenes.transparent?.children.length > 0;
-    if (forward && hasEffects) renderer.render(scenes.transparent, camera);
-    timers?.pass('weapon');
-    if (scenes.viewmodel && scenes.viewmodel.visible) {
-      renderer.clearDepth();
-      renderer.render(scenes.viewmodel, viewmodelCamera);
-    }
-    renderer.autoClear = true;
-    if (!forward) {
-      timers?.pass('lighting');
-      this._combineLighting(camera, q);
+      if (!forward) {
+        timers?.pass('weapon');
+        if (weaponVisible) {
+          renderer.clearDepth();
+          renderer.render(scenes.viewmodel, viewmodelCamera);
+        }
+        renderer.autoClear = true;
+        timers?.pass('lighting');
+        this._combineLighting(camera, q);
+        renderer.setRenderTarget(this.hdrTarget);
+        renderer.autoClear = false;
+      }
+
       timers?.pass('transparency');
-    }
-
-    // ----------------------------------------- forward transparents + effects
-    if (!forward && hasEffects) {
-      renderer.setRenderTarget(this.hdrTarget);
-      renderer.autoClear = false;
-      renderer.render(scenes.transparent, camera);
-      renderer.autoClear = true;
-    }
-    if (scenes.viewmodelTransparent && scenes.viewmodelTransparent.children.length && scenes.viewmodel.visible) {
-      renderer.setRenderTarget(this.hdrTarget);
-      renderer.autoClear = false;
-      if (!forward) renderer.clearDepth();
-      renderer.render(scenes.viewmodelTransparent, viewmodelCamera);
+      if (scenes.transparent?.children.length) renderer.render(scenes.transparent, camera);
+      if (opticVisible) {
+        if (splitDepth) gl.depthRange(0, .125);
+        else renderer.clearDepth();
+        renderer.render(scenes.viewmodelTransparent, viewmodelCamera);
+      }
+    } finally {
+      if (splitDepth) gl.depthRange(0, 1);
       renderer.autoClear = true;
     }
 
@@ -531,7 +537,6 @@ export class RenderGraph {
     if (forward) {
       // No subsequent native pass samples depth. Tile GPUs can drop it
       // instead of storing a full physical-resolution attachment.
-      const gl = renderer.getContext();
       gl.invalidateFramebuffer(gl.FRAMEBUFFER, this.discardDepth);
     }
 

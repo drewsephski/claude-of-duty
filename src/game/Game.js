@@ -871,7 +871,7 @@ export class Game {
       if (this.state === 'playing' && this.player.alive) this.player.look(look.x, look.y);
       this.player.updateView(dt, alpha, this.time);
       this.player.applyToCamera(this.camera);
-      this.weapon.aimCamera = this.camera;
+      this.weapon.setAimCamera(this.camera);
       if (this.state === 'playing') this.online?.sendPose();
       this._applyAdsZoom(this.player.adsBlend, dt);
       this.vmCamera.position.copy(this.camera.position);
