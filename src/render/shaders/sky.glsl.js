@@ -87,6 +87,7 @@ export const CLOUD_FRAG = /* glsl */`
 ${GLSL_NOISE}
 ${GLSL_ATMOSPHERE}
 
+uniform bool uPanorama;
 uniform mat4 uInvViewProjection;
 uniform vec3 uCameraPos;
 uniform float uTime;
@@ -149,6 +150,11 @@ void main(){
   vec4 world = uInvViewProjection * ndc;
   vec3 dir = normalize(world.xyz / world.w - uCameraPos);
 
+  if (uPanorama) {
+    float phi = (vUv.x - .5) * 6.2831853;
+    float elevation = vUv.y * 1.5707963;
+    dir = vec3(sin(phi) * cos(elevation), sin(elevation), cos(phi) * cos(elevation));
+  }
   if(dir.y < 0.004){ outColor = vec4(0.0); return; }
 
   vec3 ro = vec3(uCameraPos.x, max(uCameraPos.y, 1.0), uCameraPos.z);
@@ -161,7 +167,7 @@ void main(){
   int steps = uSteps;
   float dt = span / float(steps);
 
-  float jitter = hash12(gl_FragCoord.xy + fract(uTime) * 37.0);
+  float jitter = hash12(gl_FragCoord.xy + (uPanorama ? 0. : fract(uTime) * 37.0));
   float t = t0 + dt * jitter;
 
   vec3 scattered = vec3(0.0);
@@ -239,6 +245,7 @@ uniform sampler2D uAtmosphere;
 uniform vec3 uSunDirection;
 uniform float uSunIntensity;
 
+uniform bool uPanorama;
 uniform mat4 uInvViewProjection;
 uniform mat4 uPrevViewProjection;
 uniform vec3 uCameraPos;
@@ -261,7 +268,8 @@ void main(){
   // the planet for pixels below the skyline.
   float azimuth = atan(dir.x, dir.z + 1e-7);
   float elevation = atan(max(.025, dir.y), length(dir.xz));
-  vec3 sky = texture(uAtmosphere, vec2(.5 + azimuth / 6.2831853, elevation / 1.5707963)).rgb;
+  vec2 skyUV = vec2(.5 + azimuth / 6.2831853, elevation / 1.5707963);
+  vec3 sky = texture(uAtmosphere, skyUV).rgb;
   float daylight = smoothstep(0.16, 0.74, uSunDirection.y);
   sky *= mix(vec3(1.0), vec3(0.42,0.74,1.12), daylight * smoothstep(.015,.46,dir.y));
 
@@ -274,7 +282,7 @@ void main(){
   }
   sky += uSunColor * pow(max(cosAngle, 0.0), 900.0) * 6.0;
 
-  vec4 clouds = texture(uClouds, vUv);
+  vec4 clouds = texture(uClouds, uPanorama ? skyUV : vUv);
   sky = sky * (1.0 - clouds.a) + clouds.rgb;
 
   // Two ridgelines beyond the district. Sampling on a circle avoids a

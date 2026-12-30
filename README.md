@@ -252,10 +252,19 @@ Dynamic resolution is opt-in. It uses median and 85th percentile frame
 times to adjust shadows, clouds, AO and internal scale, with a minimum
 scale of 55% per axis. HUD layout stays in CSS pixels.
 
-`npm run profile` reports fixed and adaptive combat runs separately in
-`test-results/performance.json`. Each uses 300 frames in a 1440×900
-viewport at device scale 1. Compare frame times and the number inside
-16.67 ms alongside average FPS. Results depend on GPU, browser and load.
+`npm run profile` writes fixed and adaptive combat samples to
+`test-results/performance.json`. The Retina checks use a 1440×900 viewport
+at 2× density and verify the drawing buffer and scene dimensions every
+frame. They cover 300 combat frames and a separate 1,800-frame run with
+camera turns and three jumps to nearby fights.
+
+Run `npm run profile -- -g Retina` for ANGLE OpenGL or
+`GAME_ANGLE=metal npm run profile -- -g Retina` for ANGLE Metal on macOS.
+Set `GAME_REQUIRE_60FPS=1` to fail on any frame over 16.67 ms. The browser
+runs uncapped by default. Set `GAME_FRAME_LIMIT=browser` to preserve the
+browser's normal pacing. In a paced run, timestamp rounding can report a
+60 Hz frame as 16.7 ms, so check p95, p99 and maximum alongside the strict
+count. These measurements do not test display scanout.
 
 ## Layout
 

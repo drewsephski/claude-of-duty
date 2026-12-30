@@ -197,7 +197,7 @@ export class Game {
     // next load. Doubling the side length quadruples texture memory.
     const level = Settings.qualityLevel;
     this.materialLibrary = new MaterialLibrary(
-      this.renderer, level >= 6 ? 1024 : 512, level >= 6 ? 16 : level === 3 ? 4 : 8
+      this.renderer, level >= 6 ? 1024 : 512, level >= 6 ? 16 : level === 3 ? 4 : 8, level >= 3
     );
     const materialsCompiled = this.materialLibrary.compile();
 
@@ -354,27 +354,33 @@ export class Game {
     this.renderer.compile(this.combat.scene, cam);
     this.renderer.compile(this.combat.transparentScene, cam);
     this.renderer.compile(this.viewModel.root, cam);
+    const district = [...this.world.meshes, ...this.world.shadowHulls];
+    this._stageGeometry(district.map(mesh => mesh.geometry));
   }
 
-  // Three uploads buffers lazily on the first draw. Stage both detail
-  // levels once per variant so a close encounter or quick scope doesn't
-  // upload a whole uniform mid-frame. Cascade zero is redrawn every frame.
-  _warmCharacterMeshes() {
+  // Compiling a material doesn't upload buffers outside the frustum.
+  // Stage a triangle from every cell and each operator LOD before gameplay.
+  // Three binds the complete buffers even for a limited draw range.
+  _stageGeometry(geometries) {
     const renderer = this.renderer;
     const { shadows } = this.graph;
-    const variants = new Set(this.director.characters.map(c => c.models));
     const group = new THREE.Group();
-    for (const { near, far } of variants) {
-      for (const geometry of [near, far]) {
+    const previous = renderer.getRenderTarget();
+    const ranges = geometries.map(geometry => ({ ...geometry.drawRange }));
+    try {
+      for (const geometry of geometries) {
+        geometry.setDrawRange(0, 3);
         const mesh = new THREE.Mesh(geometry, shadows.material);
         mesh.frustumCulled = false;
         group.add(mesh);
       }
+      // The first shadow cascade is refreshed every frame.
+      renderer.setRenderTarget(shadows.target, 0);
+      renderer.render(group, this.camera);
+    } finally {
+      geometries.forEach((geometry, i) => geometry.setDrawRange(ranges[i].start, ranges[i].count));
+      renderer.setRenderTarget(previous);
     }
-    const previous = renderer.getRenderTarget();
-    renderer.setRenderTarget(shadows.target, 0);
-    renderer.render(group, this.camera);
-    renderer.setRenderTarget(previous);
   }
 
   _wireCallbacks() {
@@ -502,7 +508,8 @@ export class Game {
     this.director.dispose();
     const [lo, hi] = DIFFICULTY_SKILL[Settings.data.difficulty] ?? DIFFICULTY_SKILL.regular;
     this.director.spawnTeam('B', towers ? POSTS.length : OPPOSITION, [lo, hi]);
-    this._warmCharacterMeshes();
+    const variants = new Set(this.director.characters.map(c => c.models));
+    this._stageGeometry([...variants].flatMap(({ near, far }) => [near, far]));
     for (const c of this.director.characters) {
       const idx = this.match.players.size;
       const name = Match.callsign(c.team, idx);

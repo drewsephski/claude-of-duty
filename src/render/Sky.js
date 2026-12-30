@@ -4,10 +4,13 @@ import { ATMOSPHERE_FRAG, CLOUD_FRAG, SKY_FRAG, SKY_CAPTURE_FRAG } from './shade
 
 const CAPTURE_W = 64;
 const CAPTURE_H = 32;
+const CLOUD_WIDTH = 1536;
+const CLOUD_HEIGHT = 384;
+const CLOUD_STRIP = 32;
 
 /**
  * Procedural atmosphere: physically-motivated single-scattering sky, a
- * ray-marched cumulus deck rendered at half resolution, and an SH9 irradiance
+ * ray-marched cumulus deck cached by direction on Native, and an SH9 irradiance
  * probe projected from an equirectangular capture of the same sky function.
  * No HDRI, no cube map, no static image anywhere in the chain.
  */
@@ -67,6 +70,7 @@ export class Sky {
 
     this.cloudPass = new FullscreenPass(CLOUD_FRAG, {
       ...shared,
+      uPanorama: { value: !!quality.forward },
       uInvViewProjection: { value: new THREE.Matrix4() },
       uCameraPos: { value: new THREE.Vector3() },
       uTime: { value: 0 },
@@ -82,6 +86,7 @@ export class Sky {
     this.skyPass = new FullscreenPass(SKY_FRAG, {
       uAtmosphere: { value: this.atmosphereTarget.texture },
       ...shared,
+      uPanorama: { value: !!quality.forward },
       uInvViewProjection: { value: new THREE.Matrix4() },
       uPrevViewProjection: { value: new THREE.Matrix4() },
       uCameraPos: { value: new THREE.Vector3() },
@@ -113,16 +118,24 @@ export class Sky {
 
   setQuality(quality) {
     this.cloudPass.uniforms.uSteps.value = quality.cloudSteps;
+    this.cloudPass.uniforms.uPanorama.value = this.skyPass.uniforms.uPanorama.value = !!quality.forward;
   }
 
   _resize(w, h, quality) {
-    // Limit only the low-frequency cloud density field on large displays.
+    // Native draws clouds in sky coordinates, independent of camera cuts,
+    // scope magnification and display density. Other presets march view rays.
+    const panorama = !!this.skyPass.uniforms.uPanorama.value;
+    if (panorama && this._panorama && this.cloudTarget) return;
+    this._panorama = panorama;
+    this._strip = 0;
+    this._refreshSky = true;
     this._cloudScale = (quality?.cloudSteps ?? 30) >= 30 ? .5 : Math.min(.31, 480 / w, 300 / h);
-    const cw = Math.max(2, Math.floor(w * this._cloudScale));
-    const ch = Math.max(2, Math.floor(h * this._cloudScale));
+    const cw = panorama ? CLOUD_WIDTH : Math.max(2, Math.floor(w * this._cloudScale));
+    const ch = panorama ? CLOUD_HEIGHT : Math.max(2, Math.floor(h * this._cloudScale));
     if (this.cloudTarget) this.cloudTarget.dispose();
     this._lastCloudQuat = null;
     this.cloudTarget = new THREE.WebGLRenderTarget(cw, ch, {
+      wrapS: panorama ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping,
       type: THREE.HalfFloatType,
       format: THREE.RGBAFormat,
       minFilter: THREE.LinearFilter,
@@ -135,6 +148,7 @@ export class Sky {
   resize(w, h, quality) { this._resize(w, h, quality); }
 
   setSun(azimuthDeg, elevationDeg) {
+    this._refreshSky = true;
     const az = azimuthDeg * Math.PI / 180;
     const el = elevationDeg * Math.PI / 180;
     this.sunDirection.set(Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az)).normalize();
@@ -192,21 +206,21 @@ export class Sky {
     this.cloudShadowOffset.y += this.wind.y * dt * 0.0016;
   }
 
-  /**
-   * March the cloud deck.
-   *
-   * The single most expensive pass in the frame at high quality — up to 120
-   * raymarch steps per pixel — and the one with the least to show for being
-   * redrawn every frame: the deck evolves over minutes and the layer is
-   * composited at half resolution behind everything else. Redrawing it on
-   * alternate frames is invisible and hands back a large slice of the GPU
-   * budget, which is the same trade the far shadow cascades already make.
-   *
-   * The camera is the exception — a fast turn does move the clouds across the
-   * screen — so a frame where the view has moved meaningfully re-marches
-   * regardless.
-   */
   renderClouds(camera, force = false) {
+    if (this._panorama) {
+      // At cloud altitude the deck moves only a few metres per second.
+      // Scissor the expensive density integration, keeping the other rays
+      // intact. Only initialization and lighting changes need a complete sky.
+      const target = this.cloudTarget;
+      target.scissorTest = !(force || this._refreshSky);
+      target.scissor.set(this._strip, 0, CLOUD_STRIP, CLOUD_HEIGHT);
+      this._renderClouds(camera);
+      this._strip = (this._strip + CLOUD_STRIP) % CLOUD_WIDTH;
+      this._refreshSky = false;
+      return;
+    }
+
+    // View-space clouds need a refresh during fast turns.
     this._cloudFrame = (this._cloudFrame ?? 0) + 1;
     const moved = this._lastCloudQuat
       ? camera.quaternion.angleTo(this._lastCloudQuat) > 0.012

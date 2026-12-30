@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { FullscreenPass } from '../render/FullscreenPass.js';
 
 // Each WebP stores three vertically stacked maps in glTF UV order.
-// Unpack into the existing arrays once so game shaders need no new samplers.
+// Unpack into shared arrays once at load time.
 const COPY = /* glsl */`
 in vec2 vUv;
 out vec4 outColor;
@@ -88,7 +88,7 @@ export function loadSurfaces(layer) {
   const ready = Promise.all([...images.values()].map(img => img.decode()));
   return {
     maps, ready,
-    draw(renderer, targets, index) {
+    draw(renderer, targets, index, detailRT) {
       const { image, tint } = maps.get(index);
       const texture = new THREE.Texture(image);
       texture.flipY = false;
@@ -100,6 +100,9 @@ export function loadSurfaces(layer) {
       for (let channel = 0; channel < 3; channel++) {
         pass.uniforms.uOutput.value = channel;
         pass.render(renderer, targets[channel], index);
+        if (detailRT && channel < 2 && index >= layer.PISTOL && index <= layer.SHOTGUN) {
+          pass.render(renderer, detailRT, 2 * (index - layer.PISTOL) + channel);
+        }
       }
       texture.dispose();
     },

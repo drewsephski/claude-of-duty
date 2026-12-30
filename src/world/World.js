@@ -1,6 +1,6 @@
 import { WORLD_VERT, CANOPY_DEPTH } from '../render/shaders/world.glsl.js';
 import * as THREE from 'three';
-import { bakeContacts } from './ContactMap.js';
+import { bakeContacts, bakeSkyline } from './ContactMap.js';
 import { buildTowers } from './Towers.js';
 import { BVH } from '../physics/BVH.js';
 import { MapGenerator, MAP, groundHeightAt } from './MapGenerator.js';
@@ -64,6 +64,8 @@ export class World {
     const staticMat = this.factory.create({ name: 'world-static' });
     const extent = new THREE.Vector2();
     this.contacts = bakeContacts(data.batches, extent);
+    this.skyline = bakeSkyline(data.buildings, extent);
+    staticMat.uniforms.uSkyline = { value: this.skyline };
     staticMat.defines.STREET_CONTACTS = 1;
     staticMat.uniforms.uContactMap = { value: this.contacts };
     staticMat.uniforms.uContactExtent = { value: extent };
@@ -153,6 +155,7 @@ export class World {
     for (const m of this.meshes) m.geometry.dispose();
     for (const hull of this.shadowHulls) hull.geometry.dispose();
     this.contacts.dispose();
+    this.skyline.dispose();
     this.canopyShadow.dispose();
     this.cloth.dispose();
     this.cables.dispose();

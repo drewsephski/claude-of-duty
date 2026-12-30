@@ -521,8 +521,10 @@ export class MaterialLibrary {
    *   reason it is not simply large — three arrays of `LAYER_COUNT` RGBA8
    *   layers is 168 MiB at 512 and 672 MiB at 1024, before mipmaps.
    * @param anisotropy  Requested max anisotropy, clamped to what the GPU has.
+   * @param closeDetail  Preserve higher-resolution weapon and uniform maps.
    */
-  constructor(renderer, size = 512, anisotropy = 8) {
+  constructor(renderer, size = 512, anisotropy = 8, closeDetail = false) {
+    this.closeDetail = closeDetail && size < 768;
     this.anisotropy = anisotropy;
     this.renderer = renderer;
     this.size = size;
@@ -562,7 +564,15 @@ export class MaterialLibrary {
     this._albedoRT = new THREE.WebGLArrayRenderTarget(size, size, LAYER_COUNT, opts);
     this._normalRT = new THREE.WebGLArrayRenderTarget(size, size, LAYER_COUNT, opts);
     this._ormRT = new THREE.WebGLArrayRenderTarget(size, size, LAYER_COUNT, opts);
-    for (const rt of [this._albedoRT, this._normalRT, this._ormRT]) {
+    // Albedo and normals for five close-up surfaces cost 30 MiB with mips.
+    // Leave the much larger environment arrays and low-frequency ORM alone.
+    this._targets = [this._albedoRT, this._normalRT, this._ormRT];
+    if (this.closeDetail) {
+      const layers = (LAYER.SHOTGUN - LAYER.PISTOL + 1) * 2;
+      this.detailRT = new THREE.WebGLArrayRenderTarget(768, 768, layers, opts);
+      this._targets.push(this.detailRT);
+    }
+    for (const rt of this._targets) {
       rt.texture.wrapS = THREE.RepeatWrapping;
       rt.texture.wrapT = THREE.RepeatWrapping;
       rt.texture.minFilter = THREE.LinearMipmapLinearFilter;
@@ -624,7 +634,7 @@ export class MaterialLibrary {
    */
   async draw(onProgress) {
     const { renderer } = this;
-    const targets = [this._albedoRT, this._normalRT, this._ormRT];
+    const targets = this._targets;
     const prevTarget = renderer.getRenderTarget();
     const tDraw = performance.now();
     // Allocate the complete chain once. Three otherwise regenerates the
@@ -637,7 +647,7 @@ export class MaterialLibrary {
     for (let layer = 0; layer < LAYER_COUNT; layer++) {
       const pass = this._passes[layer];
       if (!pass) {
-        this._surfaces.draw(renderer, targets, layer);
+        this._surfaces.draw(renderer, targets, layer, this.detailRT);
       } else {
         pass.render(renderer, this._heightRT);
         pass.uniforms.uHeight.value = this._heightRT.texture;
@@ -676,8 +686,6 @@ export class MaterialLibrary {
   }
 
   dispose() {
-    this._albedoRT?.dispose();
-    this._normalRT?.dispose();
-    this._ormRT?.dispose();
+    for (const target of this._targets ?? []) target.dispose();
   }
 }

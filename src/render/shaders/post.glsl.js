@@ -433,17 +433,11 @@ uniform float uRadius;
 in vec2 vUv;
 layout(location = 0) out vec4 outColor;
 void main(){
-  vec2 t = uTexelSize * uRadius;
-  vec3 s = texture(uSource, vUv + vec2(-1,-1)*t).rgb * 1.0;
-  s += texture(uSource, vUv + vec2( 0,-1)*t).rgb * 2.0;
-  s += texture(uSource, vUv + vec2( 1,-1)*t).rgb * 1.0;
-  s += texture(uSource, vUv + vec2(-1, 0)*t).rgb * 2.0;
-  s += texture(uSource, vUv).rgb * 4.0;
-  s += texture(uSource, vUv + vec2( 1, 0)*t).rgb * 2.0;
-  s += texture(uSource, vUv + vec2(-1, 1)*t).rgb * 1.0;
-  s += texture(uSource, vUv + vec2( 0, 1)*t).rgb * 2.0;
-  s += texture(uSource, vUv + vec2( 1, 1)*t).rgb * 1.0;
-  s /= 16.0;
+  // Use hardware linear filtering for each quadrant of the tent.
+  vec2 t = .5 * uTexelSize * uRadius;
+  vec3 s = .25 * (texture(uSource, vUv - t).rgb + texture(uSource, vUv + t).rgb
+    + texture(uSource, vUv + vec2(-t.x,t.y)).rgb
+    + texture(uSource, vUv + vec2(t.x,-t.y)).rgb);
   outColor = vec4(s + texture(uPrevious, vUv).rgb, 1.0);
 }
 `;

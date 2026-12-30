@@ -275,7 +275,7 @@ export function generateBuilding(opts) {
 
   return {
     cx, cz, x0, z0, x1, z1, width: w, depth: d, height, floors,
-    style, doorways: ctx.doorways, balconies: ctx.balconies, rooftop, interior
+    style, facadeTint: ctx.facadeTint, doorways: ctx.doorways, balconies: ctx.balconies, rooftop, interior
   };
 }
 

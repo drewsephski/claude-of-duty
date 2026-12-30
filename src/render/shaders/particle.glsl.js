@@ -31,9 +31,20 @@ out float vStretch;
 
 void main(){
   vec3 toCam = uCameraPos - iPosition;
-  vec3 fwd = normalize(toCam);
-  vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), fwd));
-  if(dot(right, right) < 0.5) right = vec3(1.0, 0.0, 0.0);
+  float dist = length(toCam);
+  float opacity = iColor.a;
+  // Fade through smoke as the eye enters the sprite. Otherwise a single
+  // close impact can cover the whole screen with many layers of noise.
+  if (iParams.w < 1.5) {
+    float diameter = iParams.x / max(.01, dist);
+    opacity *= 1. - smoothstep(.34, .82, diameter);
+  }
+  if (dist < .01 || opacity < .003) {
+    gl_Position = vec4(2., 2., 2., 1.);
+    return;
+  }
+  vec3 fwd = toCam / dist;
+  vec3 right = abs(fwd.y) > .9999 ? vec3(1.,0.,0.) : normalize(vec3(fwd.z, 0., -fwd.x));
   vec3 up = cross(fwd, right);
 
   float size = iParams.x;
@@ -61,7 +72,7 @@ void main(){
   }
 
   vUv = uv;
-  vColor = iColor;
+  vColor = vec4(iColor.rgb, opacity);
   vKind = iParams.w;
   vStretch = stretch;
   vSeed = fract(iPosition.x * 0.731 + iPosition.z * 0.517 + iParams.y * 0.113);

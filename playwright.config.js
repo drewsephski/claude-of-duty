@@ -24,11 +24,11 @@ export default defineConfig({
     launchOptions: {
       args: [
         '--use-gl=angle',
-        '--use-angle=gl',
+        process.env.GAME_ANGLE === 'metal' ? '--use-angle=metal' : '--use-angle=gl',
         '--enable-unsafe-swiftshader',
         '--ignore-gpu-blocklist',
         '--enable-gpu-rasterization',
-        '--disable-frame-rate-limit',
+        ...(process.env.GAME_FRAME_LIMIT === 'browser' ? [] : ['--disable-frame-rate-limit']),
         '--autoplay-policy=no-user-gesture-required'
       ]
     }

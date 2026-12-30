@@ -1,6 +1,6 @@
 import { BONE_COUNT } from '../../game/CharacterGeometry.js';
 import { GLSL_NOISE, GLSL_PACK } from './noise.glsl.js';
-import { GLSL_LIGHTING } from './world.glsl.js';
+import { GLSL_LIGHTING, GLSL_SURFACE_MAPS } from './world.glsl.js';
 
 // The uniform mesh blends two joints. Equipment uses just the first.
 // Project both poses with the same weights to preserve velocity across joints.
@@ -100,17 +100,7 @@ layout(location = 1) out vec4 outAmbient;
 layout(location = 2) out vec4 outNormal;
 layout(location = 3) out vec4 outVelocity;
 
-vec3 perturbNormal(vec3 N, vec3 V, vec2 texcoord, vec3 mapN){
-  vec3 q0 = dFdx(vWorldPos);
-  vec3 q1 = dFdy(vWorldPos);
-  vec2 st0 = dFdx(texcoord);
-  vec2 st1 = dFdy(texcoord);
-  vec3 T = normalize(q0 * st1.y - q1 * st0.y);
-  if(any(isnan(T))) return N;
-  T = normalize(T - N * dot(N, T));
-  vec3 B = cross(N, T);
-  return normalize(mat3(T, B, N) * mapN);
-}
+${GLSL_SURFACE_MAPS}
 
 void main(){
   vec3 V = normalize(uCameraPos - vWorldPos);
@@ -119,9 +109,9 @@ void main(){
   // Nylon uses the weave of gear cloth without its camouflage print.
   // Layer 11 in the world atlas is striped market canvas.
   float tile = vLayer == 11. ? 17. : vLayer;
-  vec4 alb = texture(uAlbedoArray, vec3(vUv, tile));
+  vec4 alb, nrm;
+  readSurface(tile, alb, nrm);
   vec3 orm = texture(uOrmArray, vec3(vUv, tile)).rgb;
-  vec3 nrmTex = texture(uNormalArray, vec3(vUv, tile)).xyz;
 
   vec3 albedo = alb.rgb * vTint;
   // field wear: dust settles low on the body and on upward-facing gear
@@ -142,6 +132,10 @@ void main(){
     vec3 dye = mix(vec3(.16,.26,.24), vec3(.39,.47,.42), smoothstep(.38,.43,pattern));
     dye *= 1. - .56 * smoothstep(.59,.63,pattern);
     albedo *= mix(vec3(.78), dye, panel);
+    // Layer in the cloth scan at the weave scale. Mips remove the fibres
+    // before they alias as the operator moves away.
+    vec2 weave = texture(uNormalArray, vec3(vUv * 16., 17.)).xy - .5;
+    nrm.xy += weave * panel * .48;
     rough = mix(.55,.84,panel);
     metal = .07;
   }
@@ -157,15 +151,19 @@ void main(){
     rough = mix(rough, .24, wet);
   }
 
-  vec3 mapN = nrmTex * 2.0 - 1.0;
+  vec3 mapN = nrm.xyz * 2.0 - 1.0;
   mapN.xy *= uDetailStrength * mix(1.0, 0.3, clamp(viewDist / 34.0, 0.0, 1.0));
-  vec3 N = perturbNormal(normalize(vNormal), V, vUv, normalize(mapN));
+  vec3 N = perturbNormal(normalize(vNormal), vUv, normalize(mapN));
 
   float viewDepth = -(viewMatrix * vec4(vWorldPos, 1.0)).z;
   SurfaceOut s = shadeSurface(vWorldPos, N, V, albedo, rough, metal, orm.r, viewDepth, 1.0, 0.0);
 
   vec3 direct = s.direct;
   vec3 ambient = s.ambient;
+  if (vLayer == 25. || vLayer == 17.) {
+    float nap = pow(max(0., 1. - abs(dot(N, V))), 4.) * orm.r * rough;
+    ambient += nap * (.035 + albedo * .24) * shIrradiance(N);
+  }
   if (vLayer == 14. && vWear < .05) {
     // The wraparound lenses reflect a thin horizon beneath the sky.
     vec3 reflected = reflect(-V, normalize(vNormal));

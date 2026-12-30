@@ -120,7 +120,9 @@ export class ViewModel {
     this.lowerBlend = 0;
     this.sprintBlend = 0;
     this.grenadeBlend = 0;
-    this.time = 0;
+    this.breathPhase = 0;
+    this.exertion = 0;
+    this.carrySpeed = 0;
 
     this.action = null;        // { name, t, duration, steps }
     this.actionTime = 0;
@@ -128,7 +130,7 @@ export class ViewModel {
     this.ejectWorld = new THREE.Vector3();
     this.ejectDirWorld = new THREE.Vector3();
     this.sightAxis = new THREE.Vector3();
-    this._prevLook = new THREE.Vector2();
+    this.turnRate = new THREE.Vector2();
 
     this.posSpring.set(POSE.hip.p[0], POSE.hip.p[1], POSE.hip.p[2]);
     this.rotSpring.set(POSE.hip.r[0], POSE.hip.r[1], POSE.hip.r[2]);
@@ -315,7 +317,6 @@ export class ViewModel {
   }
 
   update(dt, ctx) {
-    this.time += dt;
     const {
       camera, player, weapon, lookDelta, wallProximity, grenade
     } = ctx;
@@ -377,8 +378,14 @@ export class ViewModel {
     // ------------------------------------------------------------- inertia
     // The gun lags the aim. Fast flicks throw it wide, then it settles.
     const swayScale = (1 - this.adsBlend * 0.72) * Settings.data.cameraShake;
-    const lagX = THREE.MathUtils.clamp(-lookDelta.x * 2.6, -0.09, 0.09);
-    const lagY = THREE.MathUtils.clamp(lookDelta.y * 2.2, -0.075, 0.075);
+    // Pointer deltas accumulate between frames. Smooth angular velocity
+    // in radians per second so a pan feels the same at 60 and 120 Hz.
+    const invDt = 1 / Math.max(dt, .001);
+    const turn = this.turnRate;
+    turn.x = damp(turn.x, THREE.MathUtils.clamp(lookDelta.x * invDt, -3, 3), 32, dt);
+    turn.y = damp(turn.y, THREE.MathUtils.clamp(lookDelta.y * invDt, -3, 3), 32, dt);
+    const lagX = THREE.MathUtils.clamp(-turn.x * .043, -.09, .09);
+    const lagY = THREE.MathUtils.clamp(turn.y * .037, -.075, .075);
 
     // ------------------------------------------------------------ movement
     // Same gait the eye rig uses, blended rather than stepped, so the weapon
@@ -403,11 +410,17 @@ export class ViewModel {
     const bobRoll = Math.sin(phase + 0.6) * 0.030 * bobAmt;
     const bobPitch = Math.sin(phase * 2) * 0.018 * bobAmt;
 
-    // idle breathing keeps the weapon alive when standing still
-    const idle = (1 - Math.min(speed, 1)) * (1 - this.adsBlend * 0.55);
-    const breathX = Math.sin(this.time * 0.9) * 0.0022 * idle;
-    const breathY = Math.sin(this.time * 1.35 + 0.7) * 0.0026 * idle;
-    const breathRot = Math.sin(this.time * 0.72 + 1.9) * 0.008 * idle;
+    // Shoulders catch up to a change of pace. Breathing recovers more
+    // slowly after sprinting, with a short inhale and a longer exhale.
+    this.carrySpeed = damp(this.carrySpeed, speed, 9, dt);
+    const load = (speed - this.carrySpeed) * freedom * settled;
+    this.exertion = damp(this.exertion, player.sprintNorm, player.sprintNorm > this.exertion ? 1.4 : .53, dt);
+    this.breathPhase += dt * (1.35 + this.exertion * 1.55);
+    const breath = this.breathPhase;
+    const idle = (1 - Math.min(speed, 1)) * (1 + this.exertion * .8) * freedom;
+    const breathX = Math.sin(breath * .67) * .0022 * idle;
+    const breathY = (Math.sin(breath) + .19 * Math.sin(breath * 2)) * .0026 * idle;
+    const breathRot = Math.sin(breath * .54 + 1.9) * .008 * idle;
 
     // Vertical velocity throws the weapon on jumps and landings. Faded in with
     // the same airborne ramp the bob uses, so a kerb does not snap it.
@@ -436,11 +449,11 @@ export class ViewModel {
     pos.copy(this.posSpring.value);
     pos.x += this.swaySpring.value.x + bobX + breathX + leanX + this.recoilPos.value.x;
     pos.y += this.swaySpring.value.y + bobY + breathY + airY + this.recoilPos.value.y;
-    pos.z += this.recoilPos.value.z * 0.02;
+    pos.z += this.recoilPos.value.z * 0.02 + load * .024;
 
     _euler.set(
-      this.rotSpring.value.x + bobPitch + landing * .058 + this.recoilRot.value.x * 0.02 + breathRot * 0.5 - lookDelta.y * 0.9,
-      this.rotSpring.value.y + this.recoilRot.value.y * 0.02 + breathRot - lookDelta.x * 1.1,
+      this.rotSpring.value.x + bobPitch + landing * .058 + this.recoilRot.value.x * 0.02 + breathRot * 0.5 - turn.y * .015 * swayScale - load * .037,
+      this.rotSpring.value.y + this.recoilRot.value.y * 0.02 + breathRot - turn.x * .018 * swayScale,
       this.rotSpring.value.z + bobRoll + this.swaySpring.value.z + leanRoll + this.recoilRot.value.z * 0.02,
       'YXZ'
     );

@@ -50,3 +50,55 @@ test('shotgun pump and supporting hand travel together and return to battery', a
   expect(result.actionVisible).toBe(false);
   session.assertClean();
 });
+
+test('a steady pan produces the same weapon sway at 60 and 120 Hz', async ({ page }) => {
+  const session = await boot(page, '?auto=1&quality=3&dynres=0');
+  const [low, high] = await page.evaluate(() => {
+    const g = window.__game, vm = g.viewModel;
+    return [60, 120].map(hz => {
+      vm.turnRate.set(0, 0);
+      vm.swaySpring.set(0, 0, 0);
+      const ctx = {
+        camera: g.vmCamera, player: g.player, weapon: g.weapon, grenade: g.grenades,
+        lookDelta: { x: .8 / hz, y: 0 }, wallProximity: 0
+      };
+      for (let i = 0; i < hz; i++) vm.update(1 / hz, ctx);
+      return vm.swaySpring.value.x;
+    });
+  });
+  expect(low).toBeLessThan(-.01);
+  expect(high).toBeCloseTo(low, 4);
+  session.assertClean();
+});
+
+test('turning across the district reuses the sky and static mesh buffers', async ({ page }) => {
+  const session = await boot(page, '?auto=1&quality=3&dynres=0');
+  const result = await page.evaluate(async () => {
+    const { renderer, graph, world, player } = window.__game;
+    const gl = renderer.getContext();
+    const target = graph.sky.cloudTarget;
+    const arrays = new Set();
+    for (const { geometry } of world.meshes) {
+      arrays.add(geometry.index.array);
+      for (const attr of Object.values(geometry.attributes)) arrays.add(attr.array);
+    }
+    const upload = gl.bufferData;
+    let uploads = 0, strips = 0;
+    gl.bufferData = function (target, data, ...args) {
+      if (arrays.has(data)) uploads++;
+      return upload.call(this, target, data, ...args);
+    };
+    try {
+      for (let i = 0; i < 12; i++) {
+        player.yaw += Math.PI / 6;
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        if (target.scissorTest && target.scissor.z < target.width) strips++;
+      }
+    } finally {
+      gl.bufferData = upload;
+    }
+    return { uploads, strips, reused: target === graph.sky.cloudTarget };
+  });
+  expect(result).toEqual({ uploads: 0, strips: 12, reused: true });
+  session.assertClean();
+});

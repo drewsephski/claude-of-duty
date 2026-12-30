@@ -47,3 +47,25 @@ export function bakeContacts(batches, bounds) {
   map.needsUpdate = true;
   return map;
 }
+
+// A half-metre roof and facade lookup for reflections. Store linear colour
+// and roof height in a single RGBA8 texel, sharing the contact map's bounds.
+export function bakeSkyline(buildings, bounds) {
+  const width = bounds.x * 2, height = bounds.y * 2;
+  const data = new Uint8Array(width * height * 4);
+  for (const { x0, x1, z0, z1, height: roof, facadeTint } of buildings) {
+    const color = facadeTint.map(channel => Math.round(channel * 128));
+    color.push(Math.round((roof + .7) * 10));
+    const left = Math.max(0, Math.round(x0 * 2 + width / 2));
+    const right = Math.min(width, Math.round(x1 * 2 + width / 2));
+    const top = Math.max(0, Math.round(z0 * 2 + height / 2));
+    const bottom = Math.min(height, Math.round(z1 * 2 + height / 2));
+    for (let row = top; row < bottom; row++) {
+      for (let x = left; x < right; x++) data.set(color, (row * width + x) * 4);
+    }
+  }
+  const map = new THREE.DataTexture(data, width, height);
+  map.magFilter = map.minFilter = THREE.LinearFilter;
+  map.needsUpdate = true;
+  return map;
+}

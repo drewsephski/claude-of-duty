@@ -43,6 +43,7 @@ export class ParticleSystem {
     geo.setAttribute('iVelocity', this.aVel);
     geo.setAttribute('iParams', this.aParams);
     geo.setAttribute('iColor', this.aColor);
+    this.attributes = [this.aPos, this.aVel, this.aParams, this.aColor];
     geo.instanceCount = 0;
     geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e6);
     this.geometry = geo;
@@ -69,6 +70,8 @@ export class ParticleSystem {
       side: THREE.DoubleSide
     });
 
+    // Camera-facing quads need just one transparent pass.
+    this.material.forceSinglePass = true;
     this.mesh = new THREE.Mesh(geo, this.material);
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 10;
@@ -155,10 +158,12 @@ export class ParticleSystem {
     this.count = write;
     this.geometry.instanceCount = write;
     if (write > 0) {
-      this.aPos.needsUpdate = true;
-      this.aVel.needsUpdate = true;
-      this.aParams.needsUpdate = true;
-      this.aColor.needsUpdate = true;
+      // The live instances occupy a contiguous prefix after compaction.
+      for (const attribute of this.attributes) {
+        attribute.clearUpdateRanges();
+        attribute.addUpdateRange(0, write * attribute.itemSize);
+        attribute.needsUpdate = true;
+      }
     }
     this.material.uniforms.uTime.value = time;
   }

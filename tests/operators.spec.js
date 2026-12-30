@@ -181,3 +181,16 @@ test('crossing the yaw seam eases the shoulders without dragging an aimed rifle 
   for (let i = 0; i < 40; i++) rig.update(dt, { ...standing, yaw });
   expect(Math.abs(rig.turnLag)).toBeLessThan(.001);
 });
+
+test('operators push into a start, brace on braking and regain balance', () => {
+  const rig = new CharacterRig();
+  const run = { ...standing, velocity: new Vector3(0, 0, -4) };
+  for (let i = 0; i < 9; i++) rig.update(dt, run);
+  const start = rig.lean;
+  for (let i = 0; i < 90; i++) rig.update(dt, run);
+  expect(start).toBeGreaterThan(rig.lean + .04);
+  for (let i = 0; i < 9; i++) rig.update(dt, standing);
+  expect(rig.lean).toBeLessThan(-.04);
+  for (let i = 0; i < 90; i++) rig.update(dt, standing);
+  expect(rig.lean).toBeCloseTo(0, 3);
+});

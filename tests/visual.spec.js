@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { boot, settle } from './helpers.js';
+import { boot, makeInvulnerable, settle } from './helpers.js';
 
 /**
  * Visual checks. These do not compare against golden images — a procedural,
@@ -54,6 +54,9 @@ async function frameStats(page, region) {
  * about.
  */
 async function standInTheLane(page) {
+  // Keep the requested camera framing while exposure settles. A kill
+  // switches the view to the ground and overlays the respawn prompt.
+  await makeInvulnerable(page);
   return page.evaluate(() => {
     const g = window.__game, h = window.__harness;
     const lane = g.world.map?.marketLane ?? [-18, 18];

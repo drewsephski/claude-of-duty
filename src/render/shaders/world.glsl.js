@@ -332,6 +332,41 @@ void main(){
 }
 `;
 
+export const GLSL_SURFACE_MAPS = /* glsl */`
+#ifdef CLOSE_DETAIL
+uniform sampler2DArray uCloseDetail;
+#endif
+void readSurface(float layer, out vec4 color, out vec4 normal) {
+#ifdef CLOSE_DETAIL
+  // Pistol through shotgun, alternating albedo and tangent-space normals.
+  if (layer >= 23. && layer <= 27.) {
+    float slice = (layer - 23.) * 2.;
+    color = texture(uCloseDetail, vec3(vUv, slice));
+    normal = texture(uCloseDetail, vec3(vUv, slice + 1.));
+    return;
+  }
+#endif
+  color = texture(uAlbedoArray, vec3(vUv, layer));
+  normal = texture(uNormalArray, vec3(vUv, layer));
+}
+
+vec3 perturbNormal(vec3 N, vec2 texcoord, vec3 mapN){
+  vec3 q0 = dFdx(vWorldPos);
+  vec3 q1 = dFdy(vWorldPos);
+  vec2 st0 = dFdx(texcoord);
+  vec2 st1 = dFdy(texcoord);
+  // Flat material swatches have no UV area. Keep the mesh normal for
+  // those faces and account for mirrored islands in the imported maps.
+  float handedness = sign(st0.x * st1.y - st0.y * st1.x);
+  vec3 T = q0 * st1.y - q1 * st0.y;
+  T -= N * dot(N, T);
+  if(handedness == 0. || dot(T, T) < 1e-24) return N;
+  T = normalize(T) * handedness;
+  vec3 B = cross(N, T) * handedness;
+  return normalize(mat3(T, B, N) * mapN);
+}
+`;
+
 export const WORLD_FRAG = /* glsl */`
 precision highp float;
 precision highp int;
@@ -343,6 +378,27 @@ ${GLSL_LIGHTING}
 #ifdef STREET_CONTACTS
 uniform sampler2D uContactMap;
 uniform vec2 uContactExtent;
+uniform sampler2D uSkyline;
+
+// Trace only on glass. The roof map also sees off-camera facades without
+// rendering a second view. Fade the coarse silhouette near grazing angles.
+vec3 streetReflection(vec3 origin, vec3 ray) {
+  vec3 sky = skyProbe(ray);
+  for (int i = 1; i <= 11; i++) {
+    vec3 p = origin + ray * (float(i) * 2.7);
+    if (p.y < 0.) return uGroundColor;
+    if (p.y > 16.) break;
+    vec4 block = textureLod(uSkyline, p.xz / uContactExtent + .5, 0.);
+    float roof = block.a * 25.5;
+    if (roof <= p.y) continue;
+    // Recessed bays in the reflected wall, softened by the dirty glass.
+    vec2 bay = abs(fract(vec2((p.x + p.z) / 3., p.y / 3.2)) - .5);
+    float pane = 1. - smoothstep(.16, .28, max(bay.x, bay.y));
+    vec3 wall = block.rgb * (.35 - .21 * pane) * uHorizonColor;
+    return mix(sky, wall, smoothstep(0., .7, roof - p.y));
+  }
+  return sky;
+}
 #endif
 uniform sampler2DArray uAlbedoArray;
 uniform sampler2DArray uNormalArray;
@@ -437,21 +493,7 @@ vec4 tiled(sampler2DArray tex, TileBlend t, float layer){
   return c / max(dot(t.w, step(vec3(0.02), t.w)), 1e-4);
 }
 
-vec3 perturbNormal(vec3 N, vec3 V, vec2 texcoord, vec3 mapN){
-  vec3 q0 = dFdx(vWorldPos);
-  vec3 q1 = dFdy(vWorldPos);
-  vec2 st0 = dFdx(texcoord);
-  vec2 st1 = dFdy(texcoord);
-  // Flat material swatches have no UV area. Keep the mesh normal for
-  // those faces and account for mirrored islands in the imported maps.
-  float handedness = sign(st0.x * st1.y - st0.y * st1.x);
-  vec3 T = q0 * st1.y - q1 * st0.y;
-  T -= N * dot(N, T);
-  if(handedness == 0. || dot(T, T) < 1e-24) return N;
-  T = normalize(T) * handedness;
-  vec3 B = cross(N, T) * handedness;
-  return normalize(mat3(T, B, N) * mapN);
-}
+${GLSL_SURFACE_MAPS}
 
 void main(){
   float layer = floor(vLayer + .5);
@@ -472,16 +514,23 @@ void main(){
   TileBlend tb = tileBlend(vUv, regular || viewDist > 55.);
   vec4 alb, nrm;
   vec3 orm;
-  if (uForward) {
-    vec3 lookup = vec3(vUv, layer);
-    alb = texture(uAlbedoArray, lookup);
-    nrm = texture(uNormalArray, lookup);
-    orm = texture(uOrmArray, lookup).rgb;
+#ifdef FOLIAGE
+  // Reject the gaps in the leaf cards before fetching surface detail.
+  // Foliage maps use uniform matte ORM and vertex-baked occlusion.
+  alb = texture(uAlbedoArray, vec3(vUv, layer));
+  if (alb.a < .38) discard;
+  nrm = textureGrad(uNormalArray, vec3(vUv, layer), tb.dx, tb.dy);
+  orm = vec3(1., .91, 0.);
+#else
+  if (uForward || uViewmodelLight > 0.) {
+    readSurface(layer, alb, nrm);
+    orm = texture(uOrmArray, vec3(vUv, layer)).rgb;
   } else {
     alb = tiled(uAlbedoArray, tb, layer);
     nrm = tiled(uNormalArray, tb, layer);
     orm = tiled(uOrmArray, tb, layer).rgb;
   }
+#endif
 
   if (sand > .01) {
     vec3 drift = vec3(vUv, 10.);
@@ -489,10 +538,6 @@ void main(){
     nrm = mix(nrm, textureGrad(uNormalArray, drift, tb.dx, tb.dy), sand);
     orm = mix(orm, textureGrad(uOrmArray, drift, tb.dx, tb.dy).rgb, sand);
   }
-
-#ifdef FOLIAGE
-  if (alb.a < .38) discard;
-#endif
 
   // meso-scale world-space break-up so tiling never reads as a grid
   float macro = .5, macro2 = .5;
@@ -516,6 +561,13 @@ void main(){
   albedo = mix(albedo, vec3(0.215, 0.171, 0.112), dustMask * 0.24);
 
   #ifdef STREET_CONTACTS
+  // The white canvas region of the booth atlas has no weave of its own.
+  // Carry the market's sun-faded cloth pattern over the sloped canopies.
+  if (layer == 28. && alb.r > .6 && alb.g > .6) {
+    vec2 uv = vUv * vec2(4., 6.);
+    vec3 canvas = textureGrad(uAlbedoArray, vec3(uv, 11.), tb.dx * vec2(4.,6.), tb.dy * vec2(4.,6.)).rgb;
+    albedo *= canvas * .86;
+  }
   if (vWorldPos.y < .35 && up > .78) {
     vec2 p = vWorldPos.xz;
     float contact = texture(uContactMap, p / uContactExtent + .5).r;
@@ -569,6 +621,34 @@ void main(){
     + splash * 0.22, 0.04, 1.0);
   float metal = orm.b * (1.0 - dustMask * 0.5) * (1.0 - clamp(splash, 0.0, 1.0) * 0.6);
   float ao = orm.r;
+#ifdef STREET_CONTACTS
+  // The imported bays and truck reserve constant UVs for glass and paint.
+  bool windowPane = layer >= 39. && layer <= 42. && all(lessThan(abs(vUv - .016), vec2(.0001)));
+  bool windshield = layer == 37. && abs(vUv.y - .5) < .001
+    && (abs(vUv.x - .3) < .001 || abs(vUv.x - .9) < .001);
+  bool glazing = windowPane || windshield;
+  if (glazing) {
+    albedo *= .18;
+    rough = .2;
+    metal = 0.;
+  } else if (layer == 37. && ((abs(vUv.y - .1) < .001 &&
+             (abs(vUv.x - .1) < .001 || abs(vUv.x - .7) < .001))
+             || all(lessThan(abs(vUv - .7), vec2(.001))))) {
+    // Road dust gets caught on the sills and streaks down the clear coat.
+    vec2 panel = vec2(vWorldPos.x + vWorldPos.z, vWorldPos.y);
+    float grit = texture(uOrmArray, vec3(panel * vec2(.86, .43), 7.)).g;
+    float dirt = (1. - smoothstep(.26, 1.26, panel.y + .26 * (grit - .5)))
+               * (.32 + .48 * grit);
+    albedo = mix(albedo * .73, vec3(.12,.085,.052), dirt);
+    rough = .22 + .16 * grit + .36 * dirt;
+  }
+#endif
+  if (uViewmodelLight > 0. && layer >= 23. && layer <= 27. && layer != 25.) {
+    // Exposed steel catches a narrower highlight on stamped ridges.
+    float edge = smoothstep(.03, .23, length(nrm.xy - .5)) * metal * ao;
+    rough = mix(rough, .26, edge * .72);
+    albedo = mix(albedo, vec3(.31,.30,.28), edge * .24);
+  }
   if (uViewmodelLight > 0. && layer == 14.) {
     // Burnishing follows local surface UVs so it stays put during recoil.
     float polish = smoothstep(.49,.74,fbm(vUv * vec2(7.,85.),3,.55));
@@ -583,7 +663,7 @@ void main(){
 
   vec3 mapN = nrm.xyz * 2.0 - 1.0;
   mapN.xy *= uDetailStrength * mix(1.0, 0.35, clamp(viewDist / 60.0, 0.0, 1.0));
-  vec3 N = perturbNormal(normalize(vNormal), V, vUv, normalize(mapN));
+  vec3 N = perturbNormal(normalize(vNormal), vUv, normalize(mapN));
 
 #ifdef FOLIAGE
   if (!gl_FrontFacing) N = -N;
@@ -604,7 +684,9 @@ void main(){
     diffuse *= ao;
 #ifdef FOLIAGE
     // Backlit leaves transmit part of the sunlight through the blade.
-    ndl = max(ndl, -.28 * ndl);
+    float backlight = max(0., -ndl);
+    ndl = max(ndl, 0.) + .34 * backlight;
+    albedo *= mix(vec3(.76,.83,.86), vec3(1.14,1.02,.73), backlight);
 #endif
     if (ndl > 0.) {
       float sh = sunShadow(vWorldPos, viewDepth, ndl, N);
@@ -643,6 +725,15 @@ void main(){
   vec3 direct = s.direct;
   vec3 ambient = s.ambient;
 
+#ifdef STREET_CONTACTS
+  if (glazing) {
+    vec3 normal = normalize(vNormal);
+    float fresnel = pow(max(0., 1. - abs(dot(V, normal))), 5.);
+    vec3 reflection = streetReflection(vWorldPos + normal * .35, reflect(-V, normal));
+    float film = vnoise(vec2((vWorldPos.x + vWorldPos.z) * 25., vWorldPos.y * 2.));
+    ambient += reflection * vec3(.78,.93,1.) * (.086 + .56 * fresnel) * (.87 + .22 * film);
+  }
+#endif
   if(uViewmodelLight > 0.0){
     // Wrapped key: the sun allowed partway round the form, added only where
     // the real sun cannot reach. The faces the player actually looks at point

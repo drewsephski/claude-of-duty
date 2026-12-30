@@ -91,6 +91,8 @@ export class CharacterRig {
     this.strideScale = 0;
     this.lean = 0;
     this.leanSide = 0;
+    this.momentumX = 0;
+    this.momentumZ = 0;
     this.bobY = 0;
     this.breathPhase = 0;
     this.torsoTwist = 0;
@@ -142,8 +144,16 @@ export class CharacterRig {
     const fx = -Math.sin(this.yaw), fz = -Math.cos(this.yaw);
     const fwdSpeed = vel.x * fx + vel.z * fz;
     const sideSpeed = vel.x * -fz + vel.z * fx;
-    this.lean = damp(this.lean, THREE.MathUtils.clamp(fwdSpeed * 0.035, -0.12, 0.22), 6, dt);
-    this.leanSide = damp(this.leanSide, THREE.MathUtils.clamp(-sideSpeed * 0.030, -0.16, 0.16), 6, dt);
+    // A short velocity history in world space isolates starts, braking and
+    // cuts without mistaking a turn in place for lateral acceleration.
+    this.momentumX = damp(this.momentumX, vel.x, 6, dt);
+    this.momentumZ = damp(this.momentumZ, vel.z, 6, dt);
+    const dx = vel.x - this.momentumX, dz = vel.z - this.momentumZ;
+    const drive = dx * fx + dz * fz, cut = dz * fx - dx * fz;
+    const pitch = THREE.MathUtils.clamp(fwdSpeed * .028 + drive * .04, -.18, .28);
+    const bank = THREE.MathUtils.clamp(-sideSpeed * .021 + cut * .065, -.18, .18);
+    this.lean = damp(this.lean, pitch, 13, dt);
+    this.leanSide = damp(this.leanSide, bank, 12, dt);
 
     this.fireKick = damp(this.fireKick, 0, 19, dt);
     this.hitLean.multiplyScalar(Math.max(0, 1 - dt * 5));
@@ -208,6 +218,7 @@ export class CharacterRig {
     const headLen = BONE_LENGTH[BONE.HEAD];
     const headPitch = this.pitch * 0.55;
     J[RD.HEAD].copy(_neck)
+      .addScaledVector(right, -headLen * this.leanSide * .45)
       .addScaledVector(up, headLen * Math.cos(headPitch))
       .addScaledVector(fwd, -headLen * Math.sin(headPitch) * 0.6 + headLen * 0.10);
 
@@ -215,7 +226,7 @@ export class CharacterRig {
     const shoulderTwist = this.torsoTwist;
     const hipTwist = -this.torsoTwist * .6 - this.turnLag;
     const roll = (.012 * Math.sin(cycle - .32) * this.strideScale + .026 * this.turnLag)
-      * (1 - .6 * this.aimBlend);
+      * (1 - .6 * this.aimBlend) - .11 * this.leanSide;
     _offset(J[RD.SHOULDER_L], _chest, right, fwd, up, -SHOULDER_X, .15 - roll, shoulderTwist);
     _offset(J[RD.SHOULDER_R], _chest, right, fwd, up, SHOULDER_X, .15 + roll, shoulderTwist);
     _offset(J[RD.HIP_L], _pelvis, right, fwd, up, -HIP_X, 0.0, hipTwist);

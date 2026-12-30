@@ -48,6 +48,7 @@ export class RenderGraph {
     this.renderWidth = 1;
     this.renderHeight = 1;
     this.renderScale = quality.renderScale;
+    this.discardDepth = [renderer.getContext().DEPTH_ATTACHMENT];
     this.frameIndex = 0;
     this.debugView = 0;
     // three resets renderer.info on every render() call, so the graph keeps its
@@ -298,10 +299,10 @@ export class RenderGraph {
     // supersampled one. Twelve targets and twelve passes at 2.56x the pixels
     // bought nothing visible.
     const economical = this.underLoad || this.quality.forward;
-    this.bloomLevels = economical ? 4 : BLOOM_LEVELS;
+    this.bloomLevels = economical ? 3 : BLOOM_LEVELS;
     // The halo is low frequency even on Retina. Bound the first blur
-    // target to 480 pixels on the long side without scaling scene colour.
-    const bloomScale = economical ? Math.min(.5, 960 / Math.max(rw, rh)) : 1;
+    // target to 384 pixels on the long side without scaling scene colour.
+    const bloomScale = economical ? Math.min(.5, 768 / Math.max(rw, rh)) : 1;
     const bloomBaseW = Math.min(rw, width) * bloomScale;
     const bloomBaseH = Math.min(rh, height) * bloomScale;
     this.bloomTargets = [];
@@ -466,6 +467,10 @@ export class RenderGraph {
     // Draw the sky at the far plane so opaque geometry rejects covered pixels.
     this.sky.renderSky(camera, this.prevViewProjection, sceneTarget);
 
+    // Native has lit colour already. Test smoke and tracers against the
+    // street before clearing depth for the narrower weapon camera.
+    const hasEffects = scenes.transparent?.children.length > 0;
+    if (forward && hasEffects) renderer.render(scenes.transparent, camera);
     if (scenes.viewmodel && scenes.viewmodel.visible) {
       renderer.clearDepth();
       renderer.render(scenes.viewmodel, viewmodelCamera);
@@ -474,7 +479,7 @@ export class RenderGraph {
     if (!forward) this._combineLighting(camera, q);
 
     // ----------------------------------------- forward transparents + effects
-    if (scenes.transparent && scenes.transparent.children.length) {
+    if (!forward && hasEffects) {
       renderer.setRenderTarget(this.hdrTarget);
       renderer.autoClear = false;
       renderer.render(scenes.transparent, camera);
@@ -483,9 +488,16 @@ export class RenderGraph {
     if (scenes.viewmodelTransparent && scenes.viewmodelTransparent.children.length && scenes.viewmodel.visible) {
       renderer.setRenderTarget(this.hdrTarget);
       renderer.autoClear = false;
-      renderer.clearDepth();
+      if (!forward) renderer.clearDepth();
       renderer.render(scenes.viewmodelTransparent, viewmodelCamera);
       renderer.autoClear = true;
+    }
+
+    if (forward) {
+      // No subsequent native pass samples depth. Tile GPUs can drop it
+      // instead of storing a full physical-resolution attachment.
+      const gl = renderer.getContext();
+      gl.invalidateFramebuffer(gl.FRAMEBUFFER, this.discardDepth);
     }
 
     // ------------------------------------------------------------------- TAA
@@ -604,7 +616,7 @@ export class RenderGraph {
     cp.uExposure.value = exposureTex;
     cp.uResolution.value.set(this.renderWidth, this.renderHeight);
     cp.uTime.value = options.time || 0;
-    cp.uBloomStrength.value = q.bloom ? 0.055 : 0;
+    cp.uBloomStrength.value = q.bloom ? .055 * (this.bloomLevels === 3 ? 4 / 3 : 1) : 0;
     cp.uDamageFlash.value = options.damageFlash || 0;
     if (options.damageDir) cp.uDamageDir.value.copy(options.damageDir);
     cp.uCriticalHealth.value = options.criticalHealth || 0;

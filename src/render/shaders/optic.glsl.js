@@ -96,10 +96,12 @@ void main(){
   float grazing = 1.0 - abs(dot(ray, uSightAxis));
 
   // dielectric coating: blue-green off-axis reflection, near-clear on axis
-  float coat = pow(clamp(grazing, 0.0, 1.0), 1.6);
+  float coat = smoothstep(.001, .055, grazing) * .58;
   float edge = smoothstep(0.72, 1.0, r);
 
   vec3 tint = uTint * (0.35 + coat * 1.5);
+  float rim = smoothstep(.46, .96, r) * (.5 + .5 * c.y);
+  tint += rim * mix(vec3(.04,.31,.36), vec3(.58,.26,.07), coat);
   float alpha = clamp(0.10 + coat * 0.55 + edge * 0.45, 0.0, 0.92);
 
   // faint concentric wipe marks so the lens is not perfectly clean

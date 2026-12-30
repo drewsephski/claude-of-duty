@@ -2,13 +2,8 @@ import { test, expect } from '@playwright/test';
 import { boot, settle, makeInvulnerable } from './helpers.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
 
-/**
- * Frame-time profiling. Headless Chromium runs the GPU through ANGLE on a
- * software or virtualised device, so the absolute numbers are far below what
- * the same build does on a real GPU. The assertions therefore check that the
- * frame pacing is *stable* and that the quality presets actually scale cost —
- * the report is where the real numbers live.
- */
+// ANGLE can use hardware acceleration or software rendering. Record the
+// backend for comparison and reserve strict timing checks for target GPUs.
 
 const report = {};
 
@@ -127,7 +122,7 @@ test('memory and GPU resources stay bounded during a long fight', async ({ page 
   }
 });
 
-async function combatSample(page, dynamic) {
+async function combatSample(page, dynamic, sweep = false) {
   await page.setViewportSize({ width: 1440, height: 900 });
   const session = await boot(page, dynamic ? '?auto=1&dynres=1' : '?auto=1');
   await makeInvulnerable(page);
@@ -136,31 +131,46 @@ async function combatSample(page, dynamic) {
     window.__harness.fire(true);
   });
   await settle(page, 5100);
-  const profile = await page.evaluate(async () => {
+  const profile = await page.evaluate(async sweep => {
     const g = window.__game, h = window.__harness;
     const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    const gl = g.renderer.getContext();
+    const frames = sweep ? 1800 : 300;
     const durations = [], scales = new Set();
+    let nativeFrames = 0;
     let previous = await nextFrame();
-    for (let i = 0; i < 300; i++) {
-      if (i === 149) h.engageNearestEnemy(12);
+    for (let i = 0; i < frames; i++) {
+      if (i % 600 === 149) h.engageNearestEnemy(12);
+      if (sweep && i >= 300) g.player.yaw += .009;
       const time = await nextFrame();
       durations.push(time - previous);
       previous = time;
       scales.add(g.graph.renderScale);
+      if (g.graph.renderWidth === gl.drawingBufferWidth && g.graph.renderHeight === gl.drawingBufferHeight
+        && gl.drawingBufferWidth === 1440 * devicePixelRatio && gl.drawingBufferHeight === 900 * devicePixelRatio) nativeFrames++;
     }
     h.releaseAll();
+    // A renderer-info query can synchronously drain ANGLE's queue on
+    // Metal. Keep diagnostic work outside the sampled animation frames.
+    const info = gl.getExtension('WEBGL_debug_renderer_info');
+    const renderer = gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER);
     durations.sort((a, b) => a - b);
     const total = durations.reduce((sum, ms) => sum + ms, 0);
     return {
-      fps: 300000 / total,
-      frameMs: { p50: durations[150], p95: durations[285], max: durations[299] },
+      renderer, frames, nativeFrames,
+      fps: frames * 1000 / total,
+      frameMs: {
+        p50: durations[frames / 2], p95: durations[Math.floor(frames * .95)],
+        p99: durations[Math.floor(frames * .99)], max: durations.at(-1)
+      },
       withinBudget: durations.filter(ms => ms <= 1000 / 60).length,
       scales: [...scales],
       output: [g.graph.width, g.graph.height],
       internal: [g.graph.renderWidth, g.graph.renderHeight]
     };
-  });
+  }, sweep);
   session.assertClean();
+  profile.frameLimit = process.env.GAME_FRAME_LIMIT === 'browser' ? 'browser' : 'uncapped';
   return profile;
 }
 
@@ -187,4 +197,21 @@ test('adaptive quality tracks 300 combat frames and restores the selected preset
       && graph.sky.cloudPass.uniforms.uSteps.value === quality.cloudSteps;
   });
   expect(restored).toBe(true);
+});
+
+test.describe('Retina', () => {
+  test.use({ deviceScaleFactor: 2 });
+
+  for (const sweep of [false, true]) {
+    const label = sweep ? 'camera sweep over 1800 frames' : 'combat over 300 frames';
+    test('native 2880×1800 ' + label, async ({ page }) => {
+      const profile = await combatSample(page, false, sweep);
+      report[sweep ? 'retinaSweep' : 'retinaCombat'] = profile;
+      expect(profile.output).toEqual([2880, 1800]);
+      expect(profile.internal).toEqual(profile.output);
+      expect(profile.nativeFrames).toBe(profile.frames);
+      expect(profile.scales).toEqual([1]);
+      if (process.env.GAME_REQUIRE_60FPS === '1') expect(profile.withinBudget).toBe(profile.frames);
+    });
+  }
 });

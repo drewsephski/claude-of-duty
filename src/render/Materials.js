@@ -14,6 +14,12 @@ export class MaterialFactory {
     this.materials = new Set();
   }
 
+  _addCloseDetail(mat) {
+    if (!this.lib.detailRT) return;
+    mat.defines.CLOSE_DETAIL = 1;
+    mat.uniforms.uCloseDetail = { value: this.lib.detailRT.texture };
+  }
+
   _baseUniforms() {
     return {
       ...this.lightUniforms,
@@ -65,6 +71,7 @@ export class MaterialFactory {
     mat.uniforms.uPrevViewProjection = { value: prevViewProjection };
     mat.uniforms.uViewmodelLight.value = 1;
     mat.userData.viewmodel = true;
+    this._addCloseDetail(mat);
     return mat;
   }
 
@@ -98,6 +105,7 @@ export class MaterialFactory {
       depthWrite: true
     });
     mat.name = 'character';
+    this._addCloseDetail(mat);
     // Each deployment replaces the squad and its per-character bone arrays.
     this.materials.add(mat);
     mat.addEventListener('dispose', () => this.materials.delete(mat));
