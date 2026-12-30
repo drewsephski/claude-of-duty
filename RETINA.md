@@ -1,6 +1,6 @@
 # Native Retina profiling
 
-See the [latest native pacing and duel results](PACING.md) and [earlier gameplay measurements](SMOOTHNESS.md).
+See the [memory and stall investigation](STEADY.md), [previous native results](PACING.md) and [earlier gameplay measurements](SMOOTHNESS.md).
 
 ## Reproduce
 

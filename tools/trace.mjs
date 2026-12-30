@@ -5,8 +5,12 @@ export async function tracePage(page) {
   const samples = new Map();
   const stacks = new Map();
   const wanted = /^(MinorGC|MajorGC|V8\.GCScavenger|FireAnimationFrame|UpdateLayoutTree|Layout|Paint|CompositeLayers|Commit|DrawFrame|DroppedFrame|Display::DrawAndSwap|GPUTask|RasterTask|RunTask|SwapBuffers|.*GpuCommandBuffer.*Flush|CommandBufferStub::OnAsyncFlush|Scheduler::RunTask|GLES2DecoderImpl::DoCommands)$/;
-  function record(name, micros) {
+  const events = [];
+  function record(name, micros, start) {
     if (!wanted.test(name)) return;
+    if (/^(MinorGC|MajorGC|DroppedFrame|Display::DrawAndSwap|Paint|Layout)$/.test(name)) {
+      events.push({ name, start: start / 1000, ms: micros / 1000 });
+    }
     if (!samples.has(name)) samples.set(name, []);
     samples.get(name).push(micros / 1000);
   }
@@ -22,8 +26,8 @@ export async function tracePage(page) {
           continue;
         }
         const start = stacks.get(id)?.pop();
-        if (start) record(start.name, e.ts - start.ts);
-      } else if (e.ph === 'X' || e.name === 'DroppedFrame') record(e.name, e.dur || 0);
+        if (start) record(start.name, e.ts - start.ts, start.ts);
+      } else if (e.ph === 'X' || e.name === 'DroppedFrame') record(e.name, e.dur || 0, e.ts);
     }
   });
   await cdp.send('Performance.enable');
@@ -32,13 +36,14 @@ export async function tracePage(page) {
     return Object.fromEntries(metrics.filter(m => ['JSHeapUsedSize','JSHeapTotalSize','Nodes','Documents'].includes(m.name))
       .map(m => [m.name,m.value]));
   };
+  const origin = (await cdp.send('Performance.getMetrics')).metrics.find(m => m.name === 'NavigationStart')?.value;
   const before = await memory();
   await cdp.send('Tracing.start', {
     categories: 'devtools.timeline,v8,gpu,cc,viz,disabled-by-default-devtools.timeline.frame'
       + (process.env.TRACE === 'detail' ? ',disabled-by-default-gpu.service,disabled-by-default-gpu.device' : ''),
     transferMode: 'ReportEvents'
   });
-  return async () => {
+  return async (windows = []) => {
     const done = new Promise(resolve => cdp.once('Tracing.tracingComplete', resolve));
     await cdp.send('Tracing.end');
     await done;
@@ -49,6 +54,15 @@ export async function tracePage(page) {
       values.sort((a,b) => a-b);
       timeline[name] = { count: values.length, total: values.reduce((a,b) => a+b,0),
         p95: values[Math.ceil(values.length * .95)-1], max: values.at(-1) };
+    }
+    // Trace timestamps use Chromium's monotonic time base. Compare to the
+    // document navigation origin, never to wall time or a GPU duration.
+    if (origin) for (const window of windows) {
+      const first = window.frames[0], last = window.frames.at(-1);
+      const lo = origin * 1000 + first.end - first.interval;
+      const hi = origin * 1000 + last.end;
+      window.events = events.filter(e => e.start <= hi && e.start + e.ms >= lo)
+        .map(e => ({ ...e, start: e.start - origin * 1000 }));
     }
     return { before, after, timeline };
   };
@@ -65,7 +79,7 @@ export function installProfile() {
     window.lateShaders.push({ frame: g.loop.frame, source: code.slice(0,280) });
     compile.call(this,shader,code);
   };
-  const names = ['game','player','ai','animation','physics','combat','hud','scene','shadows','draw'];
+  const names = ['game','player','ai','animation','physics','combat','hud','scene','shadows','draw','network','skinning'];
   const totals = new Float64Array(names.length);
   let parent = -1;
   function wrap(obj, method, category) {
@@ -86,8 +100,16 @@ export function installProfile() {
   wrap(g.loop,'update','game');
   wrap(g.loop,'render','scene');
   wrap(g.player,'update','player');
+  if (g.online) {
+    wrap(g.online, 'receive', 'network');
+    wrap(g.online, 'update', 'network');
+    wrap(g.online, 'sendPose', 'network');
+  }
   wrap(g.director,'update','ai');
-  for (const c of g.director.characters) wrap(c,'update','animation');
+  for (const c of g.director.characters) {
+    wrap(c,'update','animation');
+    wrap(c,'interpolatePose','skinning');
+  }
   for (const a of g.director.agents) wrap(a.controller,'move','physics');
   wrap(g.player.controller,'move','physics');
   wrap(g.rigid,'step','physics');

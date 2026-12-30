@@ -185,20 +185,21 @@ export class FriendRoom {
   }
 
   sendPose(data) {
-    if (!this.connected || this.closed) return;
+    if (!this.connected || this.closed) return false;
     const channel = this.motion;
     if (this.remoteMotion && channel?.readyState === 'open') {
       if (this.binaryMotion) {
-        if (channel.bufferedAmount >= POSE_BYTES * 2) return;
+        if (channel.bufferedAmount >= POSE_BYTES * 2) return false;
         channel.send(packPose(data, this.round));
       } else {
-        if (channel.bufferedAmount >= 1024) return;
+        if (channel.bufferedAmount >= 1024) return false;
         channel.send(JSON.stringify({ ...data, round: this.round }));
       }
       this.sentPoses++;
     } else if (this.connection.dataChannel.bufferedAmount < 1024) {
       this.send(data);
-    }
+    } else return false;
+    return true;
   }
 
   send(data) {

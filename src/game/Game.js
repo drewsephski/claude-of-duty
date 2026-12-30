@@ -441,6 +441,7 @@ export class Game {
   _wireCallbacks() {
     // ---- combat feedback into the HUD and audio
     this.combat.onHitConfirm = ({ target, zone, damage, killed, position, shot = this.weapon.totalShots }) => {
+      if (this.online?.host) this.online.confirm(shot);
       // Resolve a shotgun blast as one hit per target. Avoid firing nine
       // audio cues or stacking damage labels over the same target.
       const prior = this._pendingHits.find(h => h.target === target && h.shot === shot);
@@ -630,6 +631,7 @@ export class Game {
   resume() {
     if (this.state !== 'paused') return;
     this.menu.hide();
+    if (this.online) this.online.motion.clockOffset = Infinity;
     this.online?.room.send({ type: 'pause', paused: false });
     this.state = 'playing';
     this.input.requestLock();
@@ -775,6 +777,11 @@ export class Game {
     this.loop = new GameLoop({
       fixedHz: 120,
       maxSubSteps: 5,
+      skip: seconds => {
+        if (this.state !== 'playing' || this.match.ended) return;
+        if (this.online) this.online.skip(seconds);
+        else this.match.update(seconds);
+      },
       update: (dt) => this._fixedUpdate(dt),
       render: (dt, alpha) => this._render(dt, alpha)
     });
@@ -941,7 +948,7 @@ export class Game {
     }
     this.frameStats.steps = this.loop.steps;
     this.frameStats.simulation = this.loop.simulationMs;
-    this._trackPerformance(performance.now() - this.loop.frameStart, dt);
+    this._trackPerformance(performance.now() - this.loop.frameStart + this.loop.serviceMs, dt);
   }
 
   /**

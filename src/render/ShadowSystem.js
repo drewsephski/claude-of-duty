@@ -276,12 +276,14 @@ export class ShadowSystem {
     const renderer = this.renderer;
     const prevTarget = renderer.getRenderTarget();
     const prevAutoClear = renderer.autoClear;
+    this.refreshMask = 0;
     this._swapIn(scene);
     renderer.autoClear = false;
     renderer.setClearColor(0xffffff, 1);
 
     for (let c = 0; c < this.cascadeCount; c++) {
       if (!this._refreshes(c)) continue;
+      this.refreshMask |= 1 << c;
       // Once small fittings are below a texel, draw the district hull in
       // their place. Dynamic characters and cloth still cast real shadows.
       const coarse = c > 0 && (this.resolution <= 1024 || this.cameras[c].right * 2 / this.resolution > .035);

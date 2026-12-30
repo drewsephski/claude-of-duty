@@ -82,9 +82,11 @@ export class Radar {
       const jitter = Math.round(motion.jitter * 1000);
       const loss = room.loss === null ? '–' : Math.round(room.loss * 100) + '%';
       this.lastNetwork = time;
-      this.network = room.reconnecting ? 'Reconnecting…' : (room.ping ?? '–') + ' ms  ·  ±' + jitter + '  ·  ' + loss;
+      const syncing = online.rival.alive && !online.remotePaused && online.countdown <= 0 &&
+        (online.poseAge() > .21 || motion.sourceStamp < 0);
+      this.network = syncing && !room.reconnecting ? 'Syncing movement…' : room.reconnecting ? 'Reconnecting…' : (room.ping ?? '–') + ' ms  ·  ±' + jitter + '  ·  ' + loss;
       this.status.title = 'Round trip · Jitter (ms) · Estimated movement loss' + (room.route ? ' · ' + room.route : '');
-      this.status.classList.toggle('unstable', room.reconnecting || room.ping > 150 || jitter > 30 || room.loss > .08);
+      this.status.classList.toggle('unstable', syncing || room.reconnecting || room.ping > 150 || jitter > 30 || room.loss > .08);
     } else if (!online && this.network) {
       this.network = null;
       this.status.classList.remove('unstable');

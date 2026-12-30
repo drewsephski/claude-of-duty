@@ -16,7 +16,7 @@ export function installStaticCulling(scene, meshes, buildings = []) {
       new THREE.Vector3(wall.x1, wall.height, wall.z1))
   }));
   const candidates = [];
-  const stats = { occluded: 0, barriers: null };
+  const stats = { visible: 0, occluded: 0, barriers: null };
   const projection = new THREE.Matrix4();
   const frustum = new THREE.Frustum();
   const culled = [];
@@ -44,7 +44,7 @@ export function installStaticCulling(scene, meshes, buildings = []) {
     }
     candidates.length = 0;
     if (camera.isPerspectiveCamera) {
-      stats.occluded = 0;
+      stats.visible = stats.occluded = 0;
       if (stats.barriers) {
         for (const gate of stats.barriers) candidates.push(gate);
       }
@@ -64,6 +64,7 @@ export function installStaticCulling(scene, meshes, buildings = []) {
           break;
         }
       }
+      if (!hidden && camera.isPerspectiveCamera) stats.visible++;
       if (hidden) {
         mesh.visible = false;
         culled.push(mesh);

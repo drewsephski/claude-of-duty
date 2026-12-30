@@ -3,6 +3,7 @@
 export class PassTimers {
   constructor(gl, isolate = false) {
     this.isolate = isolate;
+    this.onSample = null;
     this.gl = gl;
     this.ext = gl.getExtension('EXT_disjoint_timer_query_webgl2');
     this.pending = [];
@@ -32,12 +33,16 @@ export class PassTimers {
         }
         this.pool.push(query);
       }
-      if (!disjoint) append(this.samples, sample);
+      if (!disjoint) {
+        append(this.samples, sample);
+        this.onSample?.(this.pendingFrame, sample);
+      }
       this.pending.length = 0;
     }
     // ANGLE Metal may report the *same command buffer* for adjacent
     // queries. Never sum subpasses to estimate a frame. Alternate whole
     // frames with breakdowns, with an empty control for timing granularity.
+    this.pendingFrame = frame;
     this.whole = this.tick++ % 2 === 0;
     this.recording = true;
     if (this.whole) this.pass('whole');

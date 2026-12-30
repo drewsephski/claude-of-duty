@@ -566,7 +566,9 @@ export class MaterialLibrary {
     };
 
     this._albedoRT = new THREE.WebGLArrayRenderTarget(size, size, LAYER_COUNT, opts);
-    this._normalRT = new THREE.WebGLArrayRenderTarget(size, size, LAYER_COUNT, opts);
+    // Tangent normals face outwards. Store slope XY in renderable RG8 and
+    // reconstruct positive Z when sampled. No runtime path reads height.
+    this._normalRT = new THREE.WebGLArrayRenderTarget(size, size, LAYER_COUNT, { ...opts, format: THREE.RGFormat });
     this._ormRT = new THREE.WebGLArrayRenderTarget(size, size, LAYER_COUNT, opts);
     // Albedo and normals for five close-up surfaces cost 30 MiB with mips.
     // Leave the much larger environment arrays and low-frequency ORM alone.

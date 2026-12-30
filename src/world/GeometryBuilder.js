@@ -384,14 +384,21 @@ export class GeometryBuilder {
 
   isEmpty() { return this.index.length === 0; }
 
-  build() {
+  build(compact = false) {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(this.pos), 3));
-    geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(this.nrm), 3));
+    // Only immutable district geometry uses packed attributes. Keep positions
+    // and tiled UVs full precision, including the fractional terrain blend.
+    if (compact) {
+      const normals = new Int16Array(this.nrm.length);
+      for (let i = 0; i < normals.length; i++) normals[i] = Math.round(this.nrm[i] * 32767);
+      geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3, true));
+    } else geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(this.nrm), 3));
     geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(this.uv), 2));
-    geo.setAttribute('aLayer', new THREE.BufferAttribute(new Float32Array(this.layer), 1));
-    geo.setAttribute('aTint', new THREE.BufferAttribute(new Float32Array(this.tint), 3));
-    geo.setAttribute('aWear', new THREE.BufferAttribute(new Float32Array(this.wear), 1));
+    const layers = compact && this.layer.every(isLayerIndex) ? new Uint8Array(this.layer) : new Float32Array(this.layer);
+    geo.setAttribute('aLayer', new THREE.BufferAttribute(layers, 1));
+    geo.setAttribute('aTint', compact ? halfAttribute(this.tint, 3) : new THREE.BufferAttribute(new Float32Array(this.tint), 3));
+    geo.setAttribute('aWear', compact ? halfAttribute(this.wear, 1) : new THREE.BufferAttribute(new Float32Array(this.wear), 1));
     if (this.bone.length === this.vertexCount) {
       geo.setAttribute('aBone', new THREE.BufferAttribute(new Float32Array(this.bone), 1));
     }
@@ -403,6 +410,16 @@ export class GeometryBuilder {
     geo.name = this.name;
     return geo;
   }
+}
+
+function isLayerIndex(n) {
+  return Number.isInteger(n) && n >= 0 && n <= 255;
+}
+
+function halfAttribute(values, size) {
+  const attr = new THREE.Float16BufferAttribute(values.length, size);
+  for (let i = 0; i < values.length; i++) attr.array[i] = THREE.DataUtils.toHalfFloat(values[i]);
+  return attr;
 }
 
 const WHITE = [1, 1, 1];

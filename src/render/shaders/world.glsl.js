@@ -386,6 +386,11 @@ export const GLSL_SURFACE_MAPS = /* glsl */`
 #ifdef CLOSE_DETAIL
 uniform sampler2DArray uCloseDetail;
 #endif
+vec4 surfaceNormal(vec4 packedNormal) {
+  vec2 xy = packedNormal.xy * 2. - 1.;
+  float z = sqrt(max(0., 1. - dot(xy, xy)));
+  return vec4(packedNormal.xy, .5 + .5*z, 1.);
+}
 void readSurface(float layer, out vec4 color, out vec4 normal) {
 #ifdef CLOSE_DETAIL
   // Pistol through shotgun, alternating albedo and tangent-space normals.
@@ -397,7 +402,7 @@ void readSurface(float layer, out vec4 color, out vec4 normal) {
   }
 #endif
   color = texture(uAlbedoArray, vec3(vUv, layer));
-  normal = texture(uNormalArray, vec3(vUv, layer));
+  normal = surfaceNormal(texture(uNormalArray, vec3(vUv, layer)));
 }
 
 vec3 perturbNormal(vec3 N, vec2 texcoord, vec3 mapN){
@@ -599,7 +604,7 @@ void main(){
   // Foliage maps use uniform matte ORM and vertex-baked occlusion.
   alb = texture(uAlbedoArray, vec3(vUv, layer));
   if (alb.a < .38) discard;
-  nrm = textureGrad(uNormalArray, vec3(vUv, layer), tb.dx, tb.dy);
+  nrm = surfaceNormal(textureGrad(uNormalArray, vec3(vUv, layer), tb.dx, tb.dy));
   orm = vec3(1., .91, 0.);
 #else
   if (uForward || uViewmodelLight > 0.) {
@@ -607,7 +612,7 @@ void main(){
     orm = texture(uOrmArray, vec3(vUv, layer)).rgb;
   } else {
     alb = tiled(uAlbedoArray, tb, layer);
-    nrm = tiled(uNormalArray, tb, layer);
+    nrm = surfaceNormal(tiled(uNormalArray, tb, layer));
     orm = tiled(uOrmArray, tb, layer).rgb;
   }
 #endif
@@ -615,7 +620,7 @@ void main(){
   if (sand > .01) {
     vec3 drift = vec3(vUv, 10.);
     alb = mix(alb, textureGrad(uAlbedoArray, drift, tb.dx, tb.dy), sand);
-    nrm = mix(nrm, textureGrad(uNormalArray, drift, tb.dx, tb.dy), sand);
+    nrm = mix(nrm, surfaceNormal(textureGrad(uNormalArray, drift, tb.dx, tb.dy)), sand);
     orm = mix(orm, textureGrad(uOrmArray, drift, tb.dx, tb.dy).rgb, sand);
   }
 
@@ -669,7 +674,10 @@ void main(){
       vec2 grid = vec2((abs(p.x) - 7.45) / .92, p.y / 1.32);
       grid.y += floor(grid.x) * .5;
       vec2 edge = .5 - abs(fract(grid) - .5);
-      float joint = 1. - smoothstep(.004, .023, min(edge.x, edge.y));
+      // Preserve the apparent width as oblique joints become subpixel.
+      vec2 width = max(fwidth(p) / vec2(.92,1.32), vec2(.01));
+      vec2 line = (1. - smoothstep(vec2(.004), .018 + width, edge)) * min(vec2(1.), .027 / width);
+      float joint = max(line.x, line.y);
       albedo *= (.83 + .25 * vnoise(floor(grid) * 4.3))
         * (1. - .52 * joint * (1. - smoothstep(7., 23., viewDist)));
     }
@@ -729,6 +737,11 @@ void main(){
     float streak = smoothstep(.51, .82, deposit) * (.19 + .24 * macro2);
     albedo *= 1. - streak * vec3(.82,.93,1.);
     splash *= .64 + deposit;
+    // Contact occlusion is baked in plan view. Carry it just above the
+    // pavement, where the bottom of the plaster receives less sky light.
+    float foot = street.r * (1. - smoothstep(.0, .62, vWorldPos.y));
+    orm.r *= 1. - .44 * foot;
+    orm.g *= 1. - .15 * foot * deposit;
   }
 #endif
   albedo = mix(albedo, vec3(0.118, 0.094, 0.070), clamp(splash * 0.45, 0.0, 0.55));

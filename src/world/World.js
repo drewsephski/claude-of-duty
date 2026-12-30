@@ -11,7 +11,7 @@ import { ClothSystem, CableSystem } from './ClothSystem.js';
 // Separate index buffers let the camera and each shadow cascade discard
 // sections of the map-wide meshes. All cells share the vertex upload.
 export function staticCells(batch, applyShelter = null) {
-  const source = batch.build();
+  const source = batch.build(true);
   applyShelter?.(source);
   if (!['props', 'ground', 'foliage', 'perimeter', 'clutter', 'market'].includes(batch.name)) return [source];
   // Distant scenery never casts into the playable area. Coarser cells
@@ -61,7 +61,10 @@ export class World {
     const data = gen.generate();
     const tGen = performance.now();
 
-    this.data = data;
+    // Builders hold millions of boxed array entries. Keep map metadata,
+    // but let the builders go once the shared GPU attributes exist.
+    const { batches, ...metadata } = data;
+    this.data = metadata;
     this.soup = data.soup;
     this.towers = null;
     this.duel = null;
@@ -70,7 +73,7 @@ export class World {
 
     const staticMat = this.factory.create({ name: 'world-static' });
     const extent = new THREE.Vector2();
-    this.contacts = bakeContacts(data.batches, extent, data.coverPoints);
+    this.contacts = bakeContacts(batches, extent, data.coverPoints);
     this.skyline = bakeSkyline(data.buildings, extent);
     this.probes = bakeShelter(this.skyline);
     this.applyShelter = this.probes.apply;
@@ -86,7 +89,7 @@ export class World {
       defines: { FOLIAGE: 1, CANOPY_SHADOW: 1 },
       uniforms: canopy.uniforms, vertexShader: WORLD_VERT, fragmentShader: CANOPY_DEPTH
     });
-    for (const batch of data.batches) {
+    for (const batch of batches) {
       for (const geo of staticCells(batch, this.applyShelter)) {
         const leaves = batch.name === 'foliage';
         const mesh = new THREE.Mesh(geo, leaves ? canopy : staticMat);
@@ -137,7 +140,7 @@ export class World {
     this.stats = {
       triangles: data.triangleCount,
       drawBatches: this.meshes.length + 2,
-      vertices: data.batches.reduce((sum, batch) => sum + batch.vertexCount, 0),
+      vertices: batches.reduce((sum, batch) => sum + batch.vertexCount, 0),
       genMs: tGen - t0,
       bvhMs: tBvh - tGen,
       cover: data.coverPoints.length,

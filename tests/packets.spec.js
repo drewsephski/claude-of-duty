@@ -24,7 +24,7 @@ test('a host rejects replayed shots and mismatched pellets without dropping a va
   const duel = Object.create(OnlineDuel.prototype);
   let hits = 0;
   Object.assign(duel, {
-    host: true, poses: [], room: { ping: 25 }, history: { at: () => ({}) }, motion: { latest: 2 }, localLife: 1, shotNumber: 0, nextShot: 0,
+    host: true, poseArrival: performance.now() / 1000, metrics: { rejected: {} }, poses: [], room: { ping: 25 }, history: { at: () => ({}) }, motion: { latest: 2 }, localLife: 1, shotNumber: 0, nextShot: 0,
     loadout: gun, eye: new Vector3(), direction: new Vector3(), shotOrigin: new Vector3(),
     position: new Vector3(), rival: { rig: { getMuzzle() {}, addRecoil() {} } },
     game: {
@@ -51,5 +51,11 @@ test('a host rejects replayed shots and mismatched pellets without dropping a va
   duel.history.at = () => null;
   duel.receiveShot({ ...first, shot: 3, stamp: 3.4 });
   expect(duel.shotNumber).toBe(3);
+  expect(duel.metrics.rejected.history).toBe(1);
+  duel.motion.latest = 4.1;
+  duel.history.at = () => ({});
+  duel.poseArrival -= .4;
+  duel.receiveShot({ ...first, shot: 4, stamp: 4.1 });
+  expect(duel.metrics.rejected['stale-shooter']).toBe(1);
   expect(hits).toBe(gun.pellets);
 });

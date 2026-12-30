@@ -184,6 +184,10 @@ export class Player {
     const scale = this.lookScale;
     this.yaw -= dx * scale;
     this.pitch -= dy * scale;
+    // Pulling against the kick already pays down that part of the return.
+    // Do not keep dragging the sight past the point the player chose.
+    if (this.viewRecoil.x * dy > 0) this.viewRecoil.x -= Math.sign(dy) * Math.min(Math.abs(dy * scale), Math.abs(this.viewRecoil.x));
+    if (this.viewRecoil.y * dx > 0) this.viewRecoil.y -= Math.sign(dx) * Math.min(Math.abs(dx * scale), Math.abs(this.viewRecoil.y));
     const limit = Math.PI * 0.5 - 0.015;
     this.pitch = Math.max(-limit, Math.min(limit, this.pitch));
     if (this.yaw > Math.PI) this.yaw -= Math.PI * 2;
@@ -192,12 +196,12 @@ export class Player {
 
   /** Recoil is added to the aim and then partially recovered. */
   addRecoil(pitchRad, yawRad, recoverFraction = 0.72) {
+    const limit = Math.PI * 0.5 - 0.015;
+    pitchRad = Math.min(pitchRad, limit - this.pitch);
     this.pitch += pitchRad;
     this.yaw += yawRad;
     this.viewRecoil.x += pitchRad * recoverFraction;
     this.viewRecoil.y += yawRad * recoverFraction;
-    const limit = Math.PI * 0.5 - 0.015;
-    this.pitch = Math.min(limit, this.pitch);
   }
 
   /** Called on the fixed simulation step. */

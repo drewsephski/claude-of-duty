@@ -53,13 +53,16 @@ export class HitHistory {
   at(stamp, now, life, pingMs) {
     if (!Number.isFinite(stamp) || stamp < 0 || stamp > now) return null;
     const limit = Math.min(.2, .1 + (pingMs ?? 100) / 1000);
-    const time = Math.max(now - limit, stamp);
+    // Do not substitute an unrelated pose at the limit of the rewind window.
+    if (now - stamp > limit + 1e-6) return null;
+    const time = stamp;
     let newer = null;
     for (let i = this.count - 1; i >= Math.max(0, this.count - this.samples.length); i--) {
       const sample = this.samples[i % this.samples.length];
       if (sample.life !== life || now - sample.stamp > .21) break;
       if (sample.stamp <= time) {
-        if (!newer || time === sample.stamp) return sample;
+        if (time === sample.stamp) return sample;
+        if (!newer || newer.stamp - sample.stamp > 1 / 60 + 1e-6) return null;
         return this.blend(sample, newer, (time - sample.stamp) / (newer.stamp - sample.stamp));
       }
       newer = sample;

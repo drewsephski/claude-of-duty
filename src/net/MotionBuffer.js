@@ -13,12 +13,21 @@ export class MotionBuffer {
   clear() {
     this.frames.length = 0;
     this.cursor = this.latest = -1;
-    this.recoveryEnd = -1;
+    this.recoveryEnd = this.sourceStamp = -1;
+    this.correction = 0;
+    this.clockOffset = Infinity;
     this.sampled = false;
     this.jitter = 0;
     this.delay = .038;
     this.interval = .025;
     this.lossReserve = 0;
+  }
+
+  // Compare against the fastest accepted delivery in this uninterrupted
+  // life. Queued packets may arrive together after a main-thread stall.
+  // An old packet cannot reset the time budget for the next one.
+  plausible(stamp, arrival) {
+    return !Number.isFinite(this.clockOffset) || stamp <= arrival - this.clockOffset + .45;
   }
 
   push(frame, arrival, path = null) {
@@ -38,8 +47,9 @@ export class MotionBuffer {
       this.interval += .1 * (Math.min(gap, .034) - this.interval);
       this.lossReserve = Math.max(this.lossReserve * .94, Math.min(.034, gap - .034));
       this.jitter += .12 * (Math.min(variation, .08) - this.jitter);
-      this.delay = MathUtils.clamp(1.5 * this.interval + 2 * this.jitter + this.lossReserve, .025, .1);
+      this.delay = MathUtils.clamp(1.25 * this.interval + 2 * this.jitter + this.lossReserve, .021, .1);
     }
+    this.clockOffset = Math.min(this.clockOffset, arrival - stamp);
     this.latest = stamp;
     this.arrival = arrival;
     this.frames.push(frame);
@@ -72,6 +82,7 @@ export class MotionBuffer {
       length += segmentLength(route[i - 1].p, (route[i] ?? frame).p);
       if (i < route.length) route[i].stamp = length;
     }
+    this.correction = length;
     const duration = Math.min(.45, frame.stamp - this.cursor, Math.max(.12, length / 13));
     this.cursor = frame.stamp - duration;
     this.recoveryEnd = frame.stamp;
@@ -97,12 +108,19 @@ export class MotionBuffer {
     const error = this.latest - this.cursor - this.delay;
     // Drain large backlogs faster so shots can use the host's rewind
     // window again. Keep the small drift correction unchanged on clean links.
-    const catchUp = MathUtils.clamp((error - .10) * 2, 0, .17);
+    // Only accelerate the ordinary packets *after* a fast recovery route.
+    // Never speed up an already accelerated corner traversal again.
+    const catchingUp = this.cursor >= this.recoveryEnd && this.recoveryEnd >= 0;
+    const catchUp = MathUtils.clamp((error - .10) * 3, 0, catchingUp ? .75 : .17);
     const rate = 1 + MathUtils.clamp(error * 5, -.12, .15 + catchUp);
     this.cursor = Math.min(this.latest, this.cursor + dt * rate);
     while (frames.length > 1 && frames[1].stamp <= this.cursor) frames.shift();
     const a = frames[0], b = frames[1] ?? a;
     const t = a === b ? 0 : MathUtils.clamp((this.cursor - a.stamp) / (b.stamp - a.stamp), 0, 1);
+    // A retimed route is for display only. Its cursor is not evidence
+    // that the sender ever occupied this position at that timestamp.
+    this.sourceStamp = this.cursor < this.recoveryEnd ? -1 : this.cursor;
+    if (this.cursor >= this.recoveryEnd && error < .08) this.recoveryEnd = -1;
     this.position.fromArray(a.p).lerp(end.fromArray(b.p), t);
     // Match velocity at packet boundaries when possible. Monotone tangents
     // prevent a wall stop or sudden reversal from overshooting either sample.

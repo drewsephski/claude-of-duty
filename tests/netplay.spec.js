@@ -66,7 +66,7 @@ test('host traces against a past capsule only within the time and life limits', 
   expect(ray(null)).toBeNull();
   expect(ray(history.at(.9, 1, 2, 65)).character).toBe(target);
   expect(history.at(.9, 1, 3, 65)).toBeNull();
-  expect(history.at(.1, 1, 2, 900).stamp).toBeCloseTo(.8);
+  expect(history.at(.1, 1, 2, 900)).toBeNull();
   expect(history.at(1.2, 1, 2, 65)).toBeNull();
   expect(ray(null)).toBeNull();
 });
