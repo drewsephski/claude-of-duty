@@ -1,5 +1,7 @@
 # Dust Corridor
 
+**[Play now](https://claude-of-duty-ivory.vercel.app/)**
+
 A browser-native first-person tactical shooter. One map, one match, no server:
 you against a squad holding a sunlit North African market district. No friendly
 side and no team score — one tally, yours, against procedurally animated AI that
