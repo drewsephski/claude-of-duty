@@ -192,56 +192,33 @@ export function handcart(b, x, y, z, rotY, rng) {
   return { x, z, height: .9, cover: 'low' };
 }
 
-/** Palm tree with a segmented trunk and drooping fronds registered for wind. */
-export function palmTree(b, cloth, x, y, z, rng) {
-  const h = rng.range(4.5, 7.5);
-  const lean = rng.range(-0.12, 0.12);
-  const segments = 9;
-  const pts = [];
-  for (let i = 0; i <= segments; i++) {
-    const t = i / segments;
-    pts.push(new THREE.Vector3(x + lean * t * t * h * 0.3, y + t * h, z + lean * 0.4 * t * t * h * 0.2));
-  }
-  for (let i = 0; i < segments; i++) {
-    const t = i / segments;
-    const r = 0.24 * (1 - t * 0.42);
-    b.addCylinder(pts[i].x, pts[i].y, pts[i].z, r, r * 0.94, h / segments, 8, {
-      layer: LAYER.WOOD, tint: [0.72, 0.64, 0.50], wear: 0.9, uvScale: 1.2, caps: false
-    });
-    if (i % 2 === 0) {
-      b.addCylinder(pts[i].x, pts[i].y - 0.03, pts[i].z, r + 0.045, r + 0.02, 0.1, 8, {
-        layer: LAYER.WOOD, tint: [0.60, 0.52, 0.40], wear: 0.95, uvScale: 2, caps: false
-      });
-    }
-  }
-  b.addCollisionBox(x, y + h * 0.5, z, 0.5, h, 0.5, SURFACE.WOOD);
-  const crown = pts[segments];
-  cloth.push({
-    type: 'palm',
-    center: crown.clone(),
-    fronds: rng.int(8, 13),
-    length: rng.range(1.6, 2.5),
-    tint: [0.42, 0.52, 0.30],
-    amplitude: rng.range(0.05, 0.12),
-    phase: rng.range(0, 6.28),
-    seed: rng.next()
-  });
+// Each pair shares a root pivot. The crown and branch bounds were
+// measured separately before quantization so both rotate as one tree.
+export function oliveTree(b, foliage, x, y, z, rng) {
+  const h = rng.range(4.5, 6.6);
+  const yaw = rng.range(0, Math.PI * 2);
+  const sy = h / 5.827, sx = sy * .76;
+  const cos = Math.cos(yaw), sin = Math.sin(yaw);
+  const center = (dx, dy, dz) => [x + sx * (dx * cos + dz * sin), y + sy * dy,
+    z + sx * (dz * cos - dx * sin)];
+  addModel(b, 'trunk', LAYER.TRUNK, center(-.835, 2.54, .355),
+    [5.71 * sx, 5.481 * sy, 5.342 * sx], yaw);
+  addModel(foliage, 'olive', LAYER.OLIVE, center(-.811, 3.601, .351),
+    [7.875 * sx, 4.452 * sy, 7.618 * sx], yaw, [.68, .91, .68]);
+  b.addCollisionBox(x, y + 1.1, z, .45, 2.2, .45, SURFACE.WOOD);
   return { x, z, height: h };
 }
 
-/** Dry shrub / weed clump built from crossed blade cards. */
-export function shrub(b, x, y, z, rng, scale = 1) {
-  const blades = rng.int(5, 10);
-  const tint = rng.pick([[0.48, 0.50, 0.32], [0.58, 0.54, 0.34], [0.40, 0.46, 0.28]]);
-  for (let i = 0; i < blades; i++) {
-    const a = rng.range(0, Math.PI * 2);
-    const r = rng.range(0.02, 0.22) * scale;
-    const h = rng.range(0.25, 0.62) * scale;
-    b.addBox(x + Math.cos(a) * r, y + h * 0.5, z + Math.sin(a) * r, 0.04 * scale, h, rng.range(0.16, 0.34) * scale, {
-      rotY: a, layer: LAYER.FABRIC, tint, wear: 0.9, uvScale: 2.2
-    });
+export function shrub(b, foliage, x, y, z, rng, scale = 1) {
+  const yaw = rng.range(0, Math.PI * 2);
+  if (rng.bool(.32)) {
+    const s = scale * .32;
+    addModel(b, 'thorns', LAYER.THORNS, [x, y + .816 * s, z], [2.78 * s, 1.71 * s, 2.57 * s], yaw);
+    addModel(foliage, 'bush', LAYER.BUSH, [x, y + 1.329 * s, z], [4.63 * s, 1.87 * s, 4.6 * s], yaw);
+  } else {
+    addModel(foliage, 'grass', LAYER.GRASS, [x, y + .31 * scale, z],
+      [.64 * scale, .7 * scale, .52 * scale], yaw);
   }
-  return { x, z, height: 0.5 * scale };
 }
 
 /** Wooden barricade / saw horse. */
@@ -333,18 +310,11 @@ export function monumentalArch(b, cx, y, cz, rotY, rng, span = 11, height = 8.5)
 /** Street lamp post. */
 export function lampPost(b, x, y, z, rng, rotY = 0) {
   const h = rng.range(4.2, 5.4);
-  b.addCylinder(x, y, z, 0.13, 0.09, h, 8, {
-    layer: LAYER.METAL_PAINTED, tint: [0.42, 0.44, 0.42], wear: 0.8, uvScale: 1.0,
-    collide: true, surface: SURFACE.METAL
-  });
-  b.addBox(x, y + 0.16, z, 0.34, 0.32, 0.34, { layer: LAYER.CONCRETE, tint: [0.85, 0.83, 0.8], wear: 0.85, uvScale: 1.4 });
-  const armLen = 0.9;
-  b.addBox(x + Math.cos(rotY) * armLen * 0.5, y + h - 0.1, z - Math.sin(rotY) * armLen * 0.5, armLen, 0.08, 0.08, {
-    rotY, layer: LAYER.METAL_PAINTED, tint: [0.42, 0.44, 0.42], wear: 0.8, uvScale: 2
-  });
-  b.addBox(x + Math.cos(rotY) * armLen, y + h - 0.18, z - Math.sin(rotY) * armLen, 0.5, 0.16, 0.26, {
-    rotY, layer: LAYER.METAL_PAINTED, tint: [0.7, 0.68, 0.62], wear: 0.7, uvScale: 1.6
-  });
+  const yaw = rotY + Math.PI / 2;
+  const offset = h * 1.478 / 9.105;
+  addModel(b, 'lamp', LAYER.LAMP, [x + Math.sin(yaw) * offset, y + h / 2, z + Math.cos(yaw) * offset],
+    [.28, h, .376 * h], yaw);
+  b.addCollisionBox(x, y + h / 2, z, .23, h, .23, SURFACE.METAL);
   return { x, z, height: h };
 }
 

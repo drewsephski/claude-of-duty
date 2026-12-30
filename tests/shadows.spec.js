@@ -71,3 +71,41 @@ test('distant shadow hulls replace only static detail and stay out of the camera
   expect(renderer.autoClear).toBe(true);
   shadows.dispose();
 });
+
+test('native shadows simplify buildings while preserving nearby leaf cutouts', () => {
+  const scene = new Scene();
+  const building = new Mesh(), hull = new Mesh(), tree = new Mesh();
+  building.userData = { building: true, nearShadow: true };
+  hull.userData = { building: true, farShadow: true };
+  hull.visible = false;
+  const canopyDepth = tree.material.clone();
+  tree.userData = { nearShadow: true, shadowMaterial: canopyDepth };
+  scene.add(building, hull, tree);
+  const passes = [];
+  const renderer = {
+    autoClear: true,
+    getRenderTarget() { return null; },
+    setRenderTarget() {},
+    setClearColor() {},
+    clear() {},
+    render() {
+      passes.push([building.visible, hull.visible, tree.visible && tree.material === canopyDepth]);
+    }
+  };
+  const shadows = new ShadowSystem(renderer, { cascades: 4, resolution: 1024 });
+  const sun = new Vector3(1, 1, .5).normalize();
+  const camera = new PerspectiveCamera(70, 16 / 9, .1, 200);
+  shadows.update(camera, sun);
+  shadows.render(scene, sun);
+  expect(passes[0]).toEqual([false, true, true]);
+  expect(passes.at(-1)).toEqual([false, true, false]);
+  expect(scene.children.map(mesh => mesh.visible)).toEqual([true, false, true]);
+
+  passes.length = 0;
+  shadows.setResolution(2048);
+  shadows.update(camera, sun);
+  shadows.render(scene, sun);
+  expect(passes[0]).toEqual([true, false, true]);
+  shadows.dispose();
+  canopyDepth.dispose();
+});

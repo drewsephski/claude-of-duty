@@ -6,16 +6,18 @@ test.use({ viewport: { width: 720, height: 450 }, deviceScaleFactor: 2 });
 test('native uses physical pixels at boot, on resize and after a quality change', async ({ page }) => {
   const session = await boot(page, '?auto=1&quality=3&dynres=0');
   const size = () => page.evaluate(() => {
-    const { canvas, graph } = window.__game;
-    return [canvas.width, canvas.height, graph.renderWidth, graph.renderHeight];
+    const { canvas, graph, renderer } = window.__game;
+    const gl = renderer.getContext();
+    const viewport = gl.getParameter(gl.VIEWPORT);
+    return [canvas.width, canvas.height, graph.renderWidth, graph.renderHeight, ...viewport];
   });
-  expect(await size()).toEqual([1440, 900, 1440, 900]);
+  expect(await size()).toEqual([1440, 900, 1440, 900, 0, 0, 1440, 900]);
   await page.setViewportSize({ width: 800, height: 500 });
-  await expect.poll(size).toEqual([1600, 1000, 1600, 1000]);
+  await expect.poll(size).toEqual([1600, 1000, 1600, 1000, 0, 0, 1600, 1000]);
   await page.evaluate(() => window.__harness.setQuality('low'));
-  await expect.poll(size).toEqual([800, 500, 576, 360]);
+  await expect.poll(size).toEqual([800, 500, 576, 360, 0, 0, 800, 500]);
   await page.evaluate(() => window.__harness.setQuality('high'));
-  await expect.poll(size).toEqual([1600, 1000, 1600, 1000]);
+  await expect.poll(size).toEqual([1600, 1000, 1600, 1000, 0, 0, 1600, 1000]);
   session.assertClean();
 });
 

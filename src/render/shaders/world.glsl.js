@@ -255,6 +255,18 @@ vec3 applyAerial(vec3 color, float dist, vec3 viewDir){
 }
 `;
 
+export const CANOPY_DEPTH = /* glsl */`
+precision highp float;
+uniform highp sampler2DArray uAlbedoArray;
+in vec2 vUv;
+in float vLayer;
+layout(location = 0) out vec4 outDepth;
+void main(){
+  if(texture(uAlbedoArray, vec3(vUv, vLayer)).a < .38) discard;
+  outDepth = vec4(gl_FragCoord.z, 0., 0., 1.);
+}
+`;
+
 export const WORLD_VERT = /* glsl */`
 precision highp float;
 precision highp int;
@@ -265,6 +277,9 @@ in vec2 uv;
 in float aLayer;
 in vec3 aTint;
 in float aWear;
+#ifdef FOLIAGE
+uniform float uTime;
+#endif
 
 uniform mat4 modelMatrix;
 uniform mat4 viewMatrix;
@@ -286,6 +301,10 @@ out vec4 vPrevClip;
 
 void main(){
   vec4 wp = modelMatrix * vec4(position, 1.0);
+#ifdef FOLIAGE
+  float gust = sin(dot(wp.xz, vec2(.87, .64)) + uTime * 1.65);
+  wp.xz += vec2(.013, .007) * gust * clamp(wp.y, 0., 4.);
+#endif
   vWorldPos = wp.xyz;
   // Lighting, contact dirt and shadow bias all use world axes. The
   // scene uses rigid transforms and uniform viewmodel scaling.
@@ -298,9 +317,17 @@ void main(){
   vec4 clip = projectionMatrix * viewMatrix * wp;
   vCurClip = clip;
   mat4 prevModel = uPrevModelValid > 0.5 ? uPrevModelMatrix : modelMatrix;
+#ifdef FOLIAGE
+  // The canopy is static apart from wind. Reproject its bent position
+  // so temporal AA does not see a permanent offset from the rest pose.
+  vPrevClip = uPrevViewProjection * wp;
+#else
   vPrevClip = uPrevViewProjection * prevModel * vec4(position, 1.0);
+#endif
 
+#ifndef CANOPY_SHADOW
   clip.xy += uJitter.xy * clip.w;
+#endif
   gl_Position = clip;
 }
 `;
@@ -463,9 +490,13 @@ void main(){
     orm = mix(orm, textureGrad(uOrmArray, drift, tb.dx, tb.dy).rgb, sand);
   }
 
+#ifdef FOLIAGE
+  if (alb.a < .38) discard;
+#endif
+
   // meso-scale world-space break-up so tiling never reads as a grid
   float macro = .5, macro2 = .5;
-  if (uViewmodelLight == 0.) {
+  if (uViewmodelLight == 0. && (!uForward || layer < 20.)) {
     macro = vnoise(vWorldPos.xz * .082 + vWorldPos.y * .035);
     macro2 = vnoise(vWorldPos.xz * .51 + 31.);
   }
@@ -479,6 +510,9 @@ void main(){
   float dustMask = up * up * (0.35 + macro * 0.5) * (0.55 + vWear * 0.6);
   // The dust layer belongs to the street, not the optic, gloves or foliage.
   dustMask *= (1.0 - uViewmodelLight) * (layer == 17.0 ? 0.0 : 1.0);
+#ifdef FOLIAGE
+  dustMask = 0.;
+#endif
   albedo = mix(albedo, vec3(0.215, 0.171, 0.112), dustMask * 0.24);
 
   #ifdef STREET_CONTACTS
@@ -551,7 +585,45 @@ void main(){
   mapN.xy *= uDetailStrength * mix(1.0, 0.35, clamp(viewDist / 60.0, 0.0, 1.0));
   vec3 N = perturbNormal(normalize(vNormal), V, vUv, normalize(mapN));
 
+#ifdef FOLIAGE
+  if (!gl_FrontFacing) N = -N;
+#endif
   float viewDepth = -(viewMatrix * vec4(vWorldPos, 1.0)).z;
+
+#if defined(STREET_CONTACTS) || defined(FOLIAGE)
+  // Native rendering writes only radiance. Most of the street is rough
+  // dielectric material. Keep the full BRDF for metal, glass and wet paint.
+  if (uForward && rough > .52 && metal < .1) {
+    float ndl = dot(N, uSunDirection);
+    vec3 diffuse = max(uSkySH[0] * .886227 + 1.023328 *
+      (uSkySH[1] * N.y + uSkySH[2] * N.z + uSkySH[3] * N.x), vec3(0.)) / PI;
+    float lum = dot(diffuse, vec3(.2126, .7152, .0722));
+    diffuse = mix(diffuse, vec3(1.05, 1., .93) * lum, .4);
+    float bounce = (.5 - .5 * N.y) * (1. - .7 * smoothstep(0., 7., vWorldPos.y));
+    diffuse += bounce * vec3(.099, .08, .053) * uSunColor;
+    diffuse *= ao;
+#ifdef FOLIAGE
+    // Backlit leaves transmit part of the sunlight through the blade.
+    ndl = max(ndl, -.28 * ndl);
+#endif
+    if (ndl > 0.) {
+      float sh = sunShadow(vWorldPos, viewDepth, ndl, N);
+      if (sh > .001) diffuse += uSunColor * (.96 / PI * ndl * sh * cloudShadow(vWorldPos));
+    }
+    for (int i = 0; i < uPointLightCount; ++i) {
+      vec3 delta = uPointLights[i].xyz - vWorldPos;
+      float radius = uPointLights[i].w;
+      float d2 = dot(delta, delta);
+      if (d2 >= radius * radius) continue;
+      float dist = sqrt(d2);
+      float falloff = 1. - dist / radius;
+      float cosine = max(dot(N, delta), 0.) / max(.0001, dist);
+      diffuse += uPointColors[i].rgb * (cosine * falloff * falloff / (PI * (1. + .35 * d2)));
+    }
+    outDirect = vec4(applyAerial(albedo * diffuse, viewDist, -V), 0.);
+    return;
+  }
+#endif
 
   /**
    * Viewmodel light rig.

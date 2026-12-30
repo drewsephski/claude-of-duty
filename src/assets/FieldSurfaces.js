@@ -13,12 +13,13 @@ void main() {
   float halfTexel = .5 / float(textureSize(uSource, 0).x);
   vec2 uv = clamp(vUv, halfTexel, 1. - halfTexel);
   uv.y = (uv.y + float(uOutput)) / 3.;
-  vec3 c = texture(uSource, uv).rgb;
+  vec4 sampleColor = texture(uSource, uv);
+  vec3 c = sampleColor.rgb;
   if (uOutput == 0) {
     c = mix(c / 12.92, pow((c + .055) / 1.055, vec3(2.4)), step(.04045, c));
     c *= uTint;
   }
-  outColor = vec4(c, 1.);
+  outColor = vec4(c, sampleColor.a);
 }
 `;
 
@@ -63,6 +64,23 @@ export function loadSurfaces(layer) {
   add(layer.PROPANE, 'propane');
   add(layer.PICKUP, 'pickup');
   add(layer.PATROL, 'patrol');
+  add(layer.BAY_WINDOW, 'bayWindow');
+  add(layer.BAY_CAGE, 'bayCage');
+  add(layer.BAY_SHOP, 'bayShop');
+  add(layer.BAY_BALCONY, 'bayBalcony');
+  add(layer.ADOBE, 'adobe');
+  add(layer.LIFT, 'lift');
+  add(layer.DOOR, 'door');
+  add(layer.DISH, 'dish');
+  add(layer.LAMP, 'lamp');
+  add(layer.TRUNK, 'trunk');
+  add(layer.THORNS, 'thorns');
+  add(layer.PACK, 'pack');
+  add(layer.FLASK, 'flask');
+  add(layer.TORCH, 'torch');
+  add(layer.OLIVE, 'olive');
+  add(layer.BUSH, 'bush');
+  add(layer.GRASS, 'grass');
 
   const pass = new FullscreenPass(COPY, {
     uSource: { value: null }, uOutput: { value: 0 }, uTint: { value: new THREE.Vector3() }

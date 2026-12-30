@@ -44,6 +44,21 @@ of material swatches derived from the model's paint, glass and trim.
 | condenser | [Ac Unit On Wall Bracket](https://tevy.dev/models/ac-unit-on-wall-bracket) |
 | propane | [Propane Cylinder](https://tevy.dev/models/propane-cylinder) |
 | pickup | [Pickup Truck](https://tevy.dev/models/pickup-truck) |
+| bayWindow | [Housing Facade Window](https://tevy.dev/models/housing-facade-window) |
+| bayBalcony | [Housing Facade Balcony](https://tevy.dev/models/housing-facade-balcony) |
+| bayCage | [Housing Facade Caged Window](https://tevy.dev/models/housing-facade-caged-window) |
+| bayShop | [Housing Facade Shop](https://tevy.dev/models/housing-facade-shop) |
+| adobe | [Adobe House](https://tevy.dev/models/adobe-house) |
+| door | [Steel Security Door](https://tevy.dev/models/steel-security-door) |
+| lamp | [City Street Lamp](https://tevy.dev/models/city-street-lamp) |
+| lift | [Rooftop Lift Motor Room](https://tevy.dev/models/rooftop-lift-motor-room) |
+| dish | [Rooftop Satellite Dish Small](https://tevy.dev/models/rooftop-satellite-dish-small) |
+| trunk, olive | [Olive Tree](https://tevy.dev/models/olive-tree) |
+| thorns, bush | [Savanna Thornbush](https://tevy.dev/models/savanna-thornbush) |
+| grass | [Red Oat Grass Clump](https://tevy.dev/models/red-oat-grass-clump) |
+| pack, packFar | [Canvas Backpack Bedroll](https://tevy.dev/models/canvas-backpack-bedroll) |
+| flask | [Steel Canteen](https://tevy.dev/models/steel-canteen) |
+| torch | [Tactical Flashlight](https://tevy.dev/models/tactical-flashlight) |
 
 The body in `suit` and `scout` and its texture in `suit.webp` are adapted
 from the [Three.js r180 Soldier model](https://github.com/mrdoob/three.js/blob/r180/examples/models/gltf/Soldier.glb).
@@ -51,8 +66,21 @@ The [Three.js example](https://threejs.org/examples/webgl_animation_skinning_ble
 credits Mixamo. These components are included for use in the game and
 remain subject to [Adobe's Mixamo terms](https://helpx.adobe.com/creative-cloud/faq/mixamo-faq.html).
 They are excluded from the project's MIT licence. Do not redistribute
-them as standalone assets. The game uses its own helmet, kit, animation
-solver and ragdoll. No source animation clips are bundled.
+them as standalone assets. The helmet, armour and belt are part of the skinned
+model. The game supplies the animation solver and ragdoll. No source animation clips are bundled.
+
+## District conversion
+
+The facade sections use the 6 m wide, 3 m tall wall plane as their datum.
+The conversion compresses recesses to fit the interior shell and reserves a
+small swatch in each colour map for glass. Wall sections keep their original
+sills, balconies and awnings. The placement code compensates for those
+overhangs when fitting the bounds to a storey.
+
+The olive tree and thornbush each have separate bark and leaf meshes.
+The bark stores repeating UVs as `0.5 + uv / 24`. The leaf and grass
+atlases preserve base colour alpha for both the visible and shadow passes.
+The backpack has two mesh densities and shares one material at both distances.
 
 ## Runtime format
 
@@ -78,7 +106,7 @@ joint and its uint8 weight (divide by 255). The remaining bytes hold uint16
 triangle indices in counterclockwise order.
 
 On rigid meshes, byte 9 stores occlusion from 0 (open) to 255 (fully
-occluded). The Tevy assets use an offline 128-direction visibility bake
+occluded). Selected rigid assets use an offline 128-direction visibility bake
 weighted by the surface normal, with an extra contact falloff on props.
 FieldModels multiplies this into vertex tint once while building the
 mesh. Older meshes have 0 in this slot.

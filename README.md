@@ -12,8 +12,9 @@ Play solo against procedurally animated opponents in two modes.
   the wall. First to 12 kills wins, with a five-minute limit.
 
 The offline build includes [authored models and photographic materials](src/assets/README.md).
-The game generates the district layout, architectural detail, sky and audio
-at runtime.
+The game fits shopfronts, balconies, shuttered windows and rooftop equipment
+to seeded lots, keeping the walkable interiors and collision hulls separate.
+Olive trees, thornbushes and oat grass move with the wind.
 
 ```bash
 npm install
@@ -116,7 +117,10 @@ The Native preset combines direct and indirect light in the opaque pass.
 It uses packed HDR where supported, a four-level bloom chain, a 32-pixel
 exposure meter and spatial edge filtering. The atmospheric scattering
 lookup is refreshed with the sky probe when lighting changes. The sun
-disk and moving clouds are composited separately.
+disk and moving clouds are composited separately. Rough masonry uses
+a shorter diffuse lighting path with normal maps and dynamic shadows.
+At 1024-pixel shadow resolution, building hulls cast shadows while props,
+characters and leaf cutouts retain their silhouettes in the nearest cascade.
 
 Level 4 uses the full WebGL2 pipeline.
 
@@ -140,8 +144,8 @@ this build was calibrated.
 
 ### Materials — `src/world/MaterialLibrary.js`
 
-The renderer packs 39 layers into albedo, normal and ORM texture arrays.
-Thirty layers use embedded maps, including weathered plaster, timber,
+The renderer packs 56 layers into albedo, normal and ORM texture arrays.
+47 layers use embedded maps, including weathered plaster, timber,
 asphalt, sand, the character uniform, street props and all five loadouts. Shaders
 generate the remaining surfaces. Material uploads and shader compilation
 overlap during startup.
@@ -152,7 +156,9 @@ contact map darkens the ground around buildings and props.
 
 ### Characters — `src/game`
 
-The skinned body and fitted equipment share one draw per character.
+The skinned helmet, armour, canvas pack, canteen and weapon share one draw
+per character. Distant characters use a lighter pack mesh and omit the
+canteen and weapon light.
 Screen size selects a detail level, including when using a scope. The
 same two-joint weights drive direct lighting, shadows and motion vectors.
 The rig plants feet on terrain, keeps both hands on the rifle during

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { LAYER } from './MaterialLibrary.js';
 
 /**
- * Wind-driven cloth and cables. Awnings, laundry and palm fronds are baked
+ * Wind-driven cloth and cables. Awnings and laundry are baked
  * into one dynamic mesh whose vertices are displaced each frame by a layered
  * low-frequency wind field; cables get a catenary plus an almost imperceptible
  * sway. Nothing in the world is frozen.
@@ -124,8 +124,6 @@ export class ClothSystem {
           const a = start + i * 2;
           index.push(a, a + 2, a + 3, a, a + 3, a + 1);
         }
-      } else if (def.type === 'palm') {
-        buildCrown(def, pushVert, index);
       }
     }
 
@@ -380,38 +378,4 @@ export class CableSystem {
   }
 
   dispose() { this.geometry.dispose(); }
-}
-
-// Arched ribs with individual, wind-driven leaflets. Stagger upper and
-// lower crowns without consuming the generator's random stream.
-function buildCrown(def, push, index) {
-  const { center, length, seed, amplitude } = def;
-  for (let f = 0; f < def.fronds * 2; f++) {
-    const angle = f * 2.39996 + seed * 6.28;
-    const x = Math.cos(angle), z = Math.sin(angle);
-    const lift = (f % 5) * .18;
-    const span = length * (1.14 - lift * .55);
-    const tint = [.13 + lift * .18, .29 + lift * .29, .066 + lift * .08];
-    const leaf = (t, side, reach, u) => {
-      const r = t * span + Math.abs(side) * .32;
-      const y = length * t * (.86 + lift - 1.29 * t) - reach;
-      return push(center.x + x*r - z*side, center.y + y, center.z + z*r + x*side,
-        x*.55, .84, z*.55, t, u, LAYER.GEAR_CLOTH, tint, .2,
-        def.phase + f*.9, t*t*amplitude*24, -z, 1, x);
-    };
-    let left = leaf(0, -.035, 0, 0), right = leaf(0, .035, 0, 1);
-    for (let j = 1; j <= 15; j++) {
-      const t = j / 15, w = .035 - t*.03;
-      const nextL = leaf(t, -w, 0, 0), nextR = leaf(t, w, 0, 1);
-      index.push(left, right, nextL, right, nextR, nextL);
-      const size = Math.sin(t * Math.PI) ** .6 * (.31 + .07 * Math.sin(f*7+j*8));
-      if (j > 1) {
-        const tipL = leaf(t, -size, size*.68, .5);
-        const tipR = leaf(t, size, size*.86, .5);
-        index.push(left, nextL, tipL, right, tipR, nextR);
-      }
-      left = nextL;
-      right = nextR;
-    }
-  }
 }

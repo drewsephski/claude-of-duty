@@ -1,9 +1,10 @@
+import { addModel } from '../assets/FieldModels.js';
 import * as THREE from 'three';
 import { SeededRandom, WORLD_SEED } from '../core/SeededRandom.js';
 import { TriangleSoup, SURFACE } from '../physics/BVH.js';
 import { GeometryBuilder } from './GeometryBuilder.js';
 import { LAYER } from './MaterialLibrary.js';
-import { generateBuilding, WALL_STYLES } from './Buildings.js';
+import { buildEndRow, generateBuilding, WALL_STYLES } from './Buildings.js';
 import * as Props from './Props.js';
 import { fbm2, smoothstep } from './Noise.js';
 
@@ -158,6 +159,7 @@ export class MapGenerator {
     const props = new GeometryBuilder(soup, 'props');
     const market = new GeometryBuilder(soup, 'market');
     const plaza = new GeometryBuilder(soup, 'plaza');
+    const foliage = new GeometryBuilder(null, 'foliage');
     const clutter = new GeometryBuilder(null, 'clutter');
 
     const cloth = [];
@@ -169,7 +171,9 @@ export class MapGenerator {
 
     // ---------------------------------------------------------------- ground
     ground.addGroundGrid(-MAP.boundary - 4, MAP.zMin - 4, MAP.boundary + 4, MAP.zMax + 4, 168, groundHeightAt, {
-      uvScale: 0.5, wear: 0.7, collide: true, surface: SURFACE.CONCRETE,
+      // Curbs need the original cross-street spacing. Along the avenue
+      // the elevation varies gradually, so one row per metre suffices.
+      rows: 160, uvScale: 0.5, wear: 0.7, collide: true, surface: SURFACE.CONCRETE,
       layerFn: groundLayerAt, tintFn: groundTintAt
     });
     // Reuse the building and street hulls for distant, low-resolution sun
@@ -212,7 +216,7 @@ export class MapGenerator {
 
         // Keep adjacent facades together, but let each camera (including the
         // sun cascades) discard the blocks outside its own frustum.
-        const block = band.sign + ':' + Math.floor((lz0 + lz1) / 64);
+        const block = band.x0 + ':' + Math.floor((lz0 + lz1) / 48);
         if (!blocks.has(block)) blocks.set(block, new GeometryBuilder(null, 'block-' + block));
         const b = generateBuilding({
           builder: structure,
@@ -249,9 +253,9 @@ export class MapGenerator {
     );
 
     // ------------------------------------------------------- street dressing
-    this._dressStreet(props, market, clutter, cloth, cables, coverPoints, ambientEmitters, rng.fork(41), buildings);
-    this._dressAlleys(props, clutter, cloth, coverPoints, rng.fork(53));
-    this._dressPlaza(plaza, clutter, cloth, coverPoints, rng.fork(67));
+    this._dressStreet(props, market, clutter, foliage, cloth, cables, coverPoints, ambientEmitters, rng.fork(41), buildings);
+    this._dressAlleys(props, clutter, foliage, cloth, coverPoints, rng.fork(53));
+    this._dressPlaza(plaza, clutter, foliage, cloth, coverPoints, rng.fork(67));
     this._scatterGround(clutter, rng.fork(79));
     this._stringCables(cables, cloth, rng.fork(83), buildings);
 
@@ -274,7 +278,7 @@ export class MapGenerator {
     return {
       soup,
       shadowRanges: [[buildingStart, buildingEnd], [propStart, soup.count]],
-      batches: [ground, structure, detail, ...blocks.values(), props, market, plaza, clutter].filter((b) => !b.isEmpty()),
+      batches: [ground, structure, detail, ...blocks.values(), props, market, plaza, clutter, foliage].filter((b) => !b.isEmpty()),
       cloth, cables, coverPoints, buildings, interiors, ambientEmitters,
       spawns: { A: spawnsA, B: spawnsB },
       bounds: new THREE.Box3(
@@ -314,15 +318,18 @@ export class MapGenerator {
     }
     for (const sign of [1, -1]) {
       const zc = sign > 0 ? zMax + 4 : zMin - 4;
-      structure.addBox(0, 7, zc, (B + 8) * 2, 14, 10, {
-        layer: LAYER.PLASTER_BEIGE, tint: [0.88, 0.85, 0.79], wear: 0.8, uvScale: 0.4,
-        collide: true, surface: SURFACE.PLASTER
+      const width = (B + 8) * 2;
+      structure.addBox(0, 7, zc, width, 14, 10, {
+        layer: LAYER.PLASTER_BEIGE, tint: [.88, .85, .79], wear: .8, uvScale: .4,
+        skipFaces: [sign > 0 ? 5 : 4]
       });
+      structure.addCollisionBox(0, 7, zc, width, 14, 10, SURFACE.PLASTER);
+      buildEndRow(detail, rng.fork(10 + sign), zc - sign * 5, width, 14, sign);
     }
 
     // The town continues past the walls. Without a skyline every sightline
     // ends in a bare plaster slab and the district reads as an arena floating
-    // in nothing; a couple of rings of rough blocks with rooftop bumps, hazed
+    // in nothing; two rings of adobe houses, hazed
     // out by aerial perspective, sell twenty streets that do not exist. No
     // collision — nothing playable happens out there.
     this._buildSkyline(detail, rng.fork(7));
@@ -367,26 +374,12 @@ export class MapGenerator {
     const h = rng.range(ring.hMin, ring.hMax);
     const depth = rng.range(7, 12);
     const style = WALL_STYLES[rng.int(0, WALL_STYLES.length - 1)];
-    const w = rotated ? len : depth;
-    const d = rotated ? depth : len;
-    detail.addBox(x, h * 0.5, z, w, h, d, {
-      layer: style.layer, tint: mulTint(style.tint, rng.range(0.82, 1.0)),
-      wear: rng.range(0.5, 0.95), uvScale: 0.35
-    });
-    // rooftop bumps: stair boxes and tanks as plain silhouette breakers
-    const bumps = rng.int(0, 2);
-    for (let i = 0; i < bumps; i++) {
-      const bw = rng.range(1.5, 3.2), bh = rng.range(1.4, 2.8);
-      detail.addBox(
-        x + rng.range(-w * 0.3, w * 0.3), h + bh * 0.5, z + rng.range(-d * 0.3, d * 0.3),
-        bw, bh, bw * rng.range(0.7, 1.2),
-        { layer: style.layer, tint: mulTint(style.tint, 0.92), wear: 0.8, uvScale: 0.5 }
-      );
-    }
+    addModel(detail, 'adobe', LAYER.ADOBE, [x, h / 2, z], [len, h, depth],
+      rotated ? 0 : Math.PI / 2, mulTint(style.tint, rng.range(.82, 1)));
   }
 
   /** Market street: stalls, awnings, barriers, vehicles, lamps, cover rhythm. */
-  _dressStreet(props, market, clutter, cloth, cables, cover, emitters, rng, buildings) {
+  _dressStreet(props, market, clutter, foliage, cloth, cables, cover, emitters, rng, buildings) {
     const [laneZ0, laneZ1] = MAP.marketLane;
 
     // covered market lane: stalls under a run of awnings on both sides
@@ -508,19 +501,19 @@ export class MapGenerator {
       cover.push({ x, z, type: 'cart', height: 0.9 });
     }
 
-    // palms and shrubs
+    // olive trees and shrubs
     for (let i = 0; i < 11; i++) {
       const sign = rng.bool() ? 1 : -1;
       const x = sign * rng.range(8.0, 9.6);
       const z = rng.range(MAP.zMin + 10, MAP.zMax - 10);
       if (z > MAP.plaza.z0 && z < MAP.plaza.z1) continue;
-      Props.palmTree(props, cloth, x, groundHeightAt(x, z), z, rng);
+      Props.oliveTree(props, foliage, x, groundHeightAt(x, z), z, rng);
     }
     for (let i = 0; i < 46; i++) {
       const x = rng.range(-9.8, 9.8);
       const z = rng.range(MAP.zMin + 6, MAP.zMax - 6);
       if (Math.abs(x) < 7.2 && rng.bool(0.7)) continue;
-      Props.shrub(clutter, x, groundHeightAt(x, z), z, rng, rng.range(0.6, 1.3));
+      Props.shrub(clutter, foliage, x, groundHeightAt(x, z), z, rng, rng.range(0.6, 1.3));
     }
 
     // laundry lines between facing balconies
@@ -547,7 +540,7 @@ export class MapGenerator {
     void cables;
   }
 
-  _dressAlleys(props, clutter, cloth, cover, rng) {
+  _dressAlleys(props, clutter, foliage, cloth, cover, rng) {
     for (const sign of [1, -1]) {
       const cx = sign * (MAP.alley.x0 + MAP.alley.x1) * 0.5;
       for (let z = MAP.zMin + 8; z < MAP.zMax - 8; z += rng.range(5, 11)) {
@@ -572,7 +565,7 @@ export class MapGenerator {
           cover.push({ x, z, type: 'rubble', height: 0.5 });
         } else {
           Props.propaneCylinder(props, x, y, z, rng);
-          Props.shrub(clutter, x + rng.range(-0.6, 0.6), y, z + rng.range(-0.6, 0.6), rng, 0.8);
+          Props.shrub(clutter, foliage, x + rng.range(-0.6, 0.6), y, z + rng.range(-0.6, 0.6), rng, 0.8);
         }
       }
       // narrow cloth strung across the alley
@@ -591,7 +584,7 @@ export class MapGenerator {
     }
   }
 
-  _dressPlaza(props, clutter, cloth, cover, rng) {
+  _dressPlaza(props, clutter, foliage, cloth, cover, rng) {
     const { z0, z1 } = MAP.plaza;
     // ring of low walls and planters framing the court
     for (let i = 0; i < 16; i++) {
@@ -611,7 +604,7 @@ export class MapGenerator {
           rotY: a, layer: LAYER.CONCRETE, tint: [0.92, 0.89, 0.84], wear: 0.85, uvScale: 0.7,
           collide: true, surface: SURFACE.CONCRETE
         });
-        Props.shrub(clutter, x, y + 0.84, z, rng, 0.9);
+        Props.shrub(clutter, foliage, x, y + 0.84, z, rng, 0.9);
         cover.push({ x, z, type: 'planter', height: 0.9 });
       } else if (kind < 0.8) {
         const c = Props.sandbagWall(props, x, y, z, a, rng, rng.range(2.0, 3.2), rng.int(2, 4));
@@ -628,12 +621,12 @@ export class MapGenerator {
       Props.marketStall(props, cloth, x, groundHeightAt(x, z), z, rng.range(0, Math.PI * 2), rng);
       cover.push({ x, z, type: 'stall', height: 1.0 });
     }
-    // palms
+    // olive trees
     for (let i = 0; i < 5; i++) {
       const x = rng.range(-17, 17);
       const z = rng.range(z0 + 3, z1 - 3);
       if (Math.abs(z - MAP.archZ) < 4) continue;
-      Props.palmTree(props, cloth, x, groundHeightAt(x, z), z, rng);
+      Props.oliveTree(props, foliage, x, groundHeightAt(x, z), z, rng);
     }
     // damaged vehicle wreck as a plaza landmark
     const wx = rng.range(-10, 10), wz = rng.range(z0 + 6, MAP.archZ - 5);

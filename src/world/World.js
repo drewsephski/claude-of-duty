@@ -1,3 +1,4 @@
+import { WORLD_VERT, CANOPY_DEPTH } from '../render/shaders/world.glsl.js';
 import * as THREE from 'three';
 import { bakeContacts } from './ContactMap.js';
 import { buildTowers } from './Towers.js';
@@ -6,10 +7,10 @@ import { MapGenerator, MAP, groundHeightAt } from './MapGenerator.js';
 import { ClothSystem, CableSystem } from './ClothSystem.js';
 
 // Separate index buffers let the camera and each shadow cascade discard
-// sections of the two map-wide meshes. All cells share the vertex upload.
+// sections of the map-wide meshes. All cells share the vertex upload.
 function staticCells(batch) {
   const source = batch.build();
-  if (batch.name !== 'props' && batch.name !== 'ground') return [source];
+  if (!['props', 'ground', 'foliage', 'perimeter', 'clutter'].includes(batch.name)) return [source];
   const cells = new Map();
   const point = new THREE.Vector3();
   const { position } = source.attributes;
@@ -67,15 +68,24 @@ export class World {
     staticMat.uniforms.uContactMap = { value: this.contacts };
     staticMat.uniforms.uContactExtent = { value: extent };
     this.staticMaterial = staticMat;
+    const canopy = this.factory.create({ name: 'foliage', side: THREE.DoubleSide });
+    canopy.defines.FOLIAGE = 1;
+    this.canopyShadow = new THREE.RawShaderMaterial({
+      glslVersion: THREE.GLSL3, side: THREE.DoubleSide,
+      defines: { FOLIAGE: 1, CANOPY_SHADOW: 1 },
+      uniforms: canopy.uniforms, vertexShader: WORLD_VERT, fragmentShader: CANOPY_DEPTH
+    });
     for (const batch of data.batches) {
       for (const geo of staticCells(batch)) {
-        const mesh = new THREE.Mesh(geo, staticMat);
+        const leaves = batch.name === 'foliage';
+        const mesh = new THREE.Mesh(geo, leaves ? canopy : staticMat);
+        if (leaves) mesh.userData.shadowMaterial = this.canopyShadow;
         mesh.name = batch.name;
-        // The gently crowned road receives shadows but has no elevated
-        // silhouettes. Avoid resubmitting the full terrain grid per cascade.
-        mesh.userData.noShadow = batch.name === 'ground';
-        mesh.userData.nearShadow = batch.name.startsWith('block-') ||
-          ['props', 'market', 'plaza', 'clutter'].includes(batch.name);
+        // Skip the nearly flat road and distant skyline behind the solid boundary.
+        mesh.userData.noShadow = batch.name === 'ground' || batch.name === 'perimeter';
+        mesh.userData.building = batch.name.startsWith('block-');
+        mesh.userData.nearShadow = mesh.userData.building ||
+          ['props', 'market', 'plaza', 'clutter', 'foliage'].includes(batch.name);
         mesh.matrixAutoUpdate = false;
         mesh.updateMatrix();
         mesh.frustumCulled = true;
@@ -84,20 +94,20 @@ export class World {
       }
     }
 
-    const hull = new THREE.BufferGeometry();
-    const ranges = data.shadowRanges.map(([a, b]) => data.soup.positions.subarray(a * 9, b * 9));
-    const vertices = new Float32Array(ranges.reduce((n, r) => n + r.length, 0));
-    let offset = 0;
-    for (const range of ranges) {
-      vertices.set(range, offset);
-      offset += range.length;
-    }
-    hull.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
-    this.shadowHull = new THREE.Mesh(hull, staticMat);
-    this.shadowHull.name = 'district-shadow-hull';
-    this.shadowHull.userData.farShadow = true;
-    this.shadowHull.visible = false;
-    this.scene.add(this.shadowHull);
+    // Keep building and street proxies separate. At native shadow density
+    // the nearest cascade still needs the actual people, trees and props.
+    this.shadowHulls = data.shadowRanges.map(([a, b], i) => {
+      const geometry = new THREE.BufferGeometry();
+      const vertices = data.soup.positions.subarray(a * 9, b * 9);
+      geometry.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
+      const mesh = new THREE.Mesh(geometry, staticMat);
+      mesh.name = i === 0 ? 'building-shadow-hull' : 'street-shadow-hull';
+      mesh.userData.farShadow = true;
+      mesh.userData.building = i === 0;
+      mesh.visible = false;
+      this.scene.add(mesh);
+      return mesh;
+    });
 
     const clothMat = this.factory.create({ name: 'world-cloth', side: THREE.DoubleSide });
     this.cloth = new ClothSystem(data.cloth, clothMat);
@@ -141,8 +151,9 @@ export class World {
 
   dispose() {
     for (const m of this.meshes) m.geometry.dispose();
-    this.shadowHull.geometry.dispose();
+    for (const hull of this.shadowHulls) hull.geometry.dispose();
     this.contacts.dispose();
+    this.canopyShadow.dispose();
     this.cloth.dispose();
     this.cables.dispose();
   }

@@ -299,8 +299,11 @@ export class RenderGraph {
     // bought nothing visible.
     const economical = this.underLoad || this.quality.forward;
     this.bloomLevels = economical ? 4 : BLOOM_LEVELS;
-    const bloomBaseW = Math.min(rw, width) / (economical ? 2 : 1);
-    const bloomBaseH = Math.min(rh, height) / (economical ? 2 : 1);
+    // The halo is low frequency even on Retina. Bound the first blur
+    // target to 480 pixels on the long side without scaling scene colour.
+    const bloomScale = economical ? Math.min(.5, 960 / Math.max(rw, rh)) : 1;
+    const bloomBaseW = Math.min(rw, width) * bloomScale;
+    const bloomBaseH = Math.min(rh, height) * bloomScale;
     this.bloomTargets = [];
     let bw = Math.max(2, bloomBaseW >> 1), bh = Math.max(2, bloomBaseH >> 1);
     for (let i = 0; i < this.bloomLevels; i++) {
@@ -606,8 +609,9 @@ export class RenderGraph {
     if (options.damageDir) cp.uDamageDir.value.copy(options.damageDir);
     cp.uCriticalHealth.value = options.criticalHealth || 0;
 
+    // Restores the canvas viewport set by setDrawingBufferSize. Setting
+    // physical dimensions via setViewport would apply the pixel ratio twice.
     renderer.setRenderTarget(null);
-    renderer.setViewport(0, 0, this.width, this.height);
     if (this.debugView > 0) {
       const d = this.debugPass.uniforms;
       d.uColor.value = colorTex;

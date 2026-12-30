@@ -336,7 +336,8 @@ export class GeometryBuilder {
   /** Grid mesh for the ground, with a height function for camber and potholes. */
   addGroundGrid(x0, z0, x1, z1, cells, heightFn, opts = {}) {
     const { layer = 0, tint = WHITE, wear = 0.5, uvScale = 0.5, collide = true, surface = null, layerFn = null, tintFn = null } = opts;
-    const nx = cells, nz = Math.max(1, Math.round(cells * (z1 - z0) / (x1 - x0)));
+    const nx = cells;
+    const nz = opts.rows ?? Math.max(1, Math.round(cells * (z1 - z0) / (x1 - x0)));
     const start = this.vertexCount;
     for (let j = 0; j <= nz; j++) {
       for (let i = 0; i <= nx; i++) {

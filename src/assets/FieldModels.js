@@ -36,6 +36,10 @@ function readMesh(name) {
     uv[i * 2] = data.getUint16(k + 10, true) / 65535;
     uv[i * 2 + 1] = data.getUint16(k + 12, true) / 65535;
   }
+  // Bark uses repeating coordinates packed into the unsigned UV range.
+  if (name === 'trunk' || name === 'thorns') {
+    for (let i = 0; i < uv.length; i++) uv[i] = (uv[i] - .5) * 24;
+  }
   const index = new Uint16Array(bytes.buffer, 4 + count * stride);
   const mesh = { count, positions, normals, uv, joints, visibility, blend, index };
   decoded.set(name, mesh);

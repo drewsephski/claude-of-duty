@@ -7,6 +7,7 @@ import { BONE, BONE_COUNT } from '../src/game/CharacterGeometry.js';
 import { CharacterRig } from '../src/game/CharacterRig.js';
 import { PlayerTarget } from '../src/game/PlayerTarget.js';
 import { RD } from '../src/physics/Ragdoll.js';
+import { LAYER } from '../src/world/MaterialLibrary.js';
 import { MaterialFactory } from '../src/render/Materials.js';
 
 const dt = 1 / 60;
@@ -103,7 +104,17 @@ test('distance geometry preserves the rig, scoped detail and previous rendered p
   for (const geometry of [near, far]) {
     expect(new Set(geometry.attributes.aBone.array).size).toBe(BONE_COUNT);
     expect(geometry.attributes.normal.array.every(Number.isFinite)).toBe(true);
-    const { aBlend, aBone } = geometry.attributes;
+    const { aBlend, aBone, aLayer } = geometry.attributes;
+    const equipment = new Map();
+    for (let i = 0; i < aLayer.count; i++) {
+      const layer = aLayer.getX(i);
+      if (![LAYER.PACK, LAYER.FLASK, LAYER.TORCH].includes(layer)) continue;
+      if (!equipment.has(layer)) equipment.set(layer, new Set());
+      equipment.get(layer).add(aBone.getX(i));
+    }
+    expect(equipment.get(LAYER.PACK)).toEqual(new Set([BONE.CHEST]));
+    expect(equipment.get(LAYER.FLASK)).toEqual(geometry === near ? new Set([BONE.PELVIS]) : undefined);
+    expect(equipment.get(LAYER.TORCH)).toEqual(geometry === near ? new Set([BONE.WEAPON]) : undefined);
     let blended = 0;
     for (let i = 0; i < aBlend.count; i++) {
       const joint = aBlend.getX(i), weight = aBlend.getY(i);

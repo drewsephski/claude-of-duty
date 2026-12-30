@@ -35,10 +35,13 @@ export const LAYER = {
   CORRUGATED: 19,
   BARRIER: 20, CRATE: 21, DRUM: 22, PISTOL: 23, RIFLE: 24, SUIT: 25,
   CARBINE: 26, SHOTGUN: 27, STALL: 28, POTTERY: 29, BAGS: 30, CART: 31,
-  TANK: 32, PALLET: 33, TYRES: 34, CONDENSER: 35, PROPANE: 36, PICKUP: 37, PATROL: 38
+  TANK: 32, PALLET: 33, TYRES: 34, CONDENSER: 35, PROPANE: 36, PICKUP: 37, PATROL: 38,
+  BAY_WINDOW: 39, BAY_CAGE: 40, BAY_SHOP: 41, BAY_BALCONY: 42, ADOBE: 43, LIFT: 44,
+  DOOR: 45, DISH: 46, LAMP: 47, TRUNK: 48, THORNS: 49, PACK: 50,
+  FLASK: 51, TORCH: 52, OLIVE: 53, BUSH: 54, GRASS: 55
 };
 
-export const LAYER_COUNT = 39;
+export const LAYER_COUNT = 56;
 
 /** Physics surface class for each visual layer. */
 export const LAYER_SURFACE = [
@@ -50,7 +53,10 @@ export const LAYER_SURFACE = [
   SURFACE.CONCRETE, SURFACE.WOOD, SURFACE.METAL, SURFACE.METAL, SURFACE.METAL, SURFACE.FABRIC,
   SURFACE.METAL, SURFACE.METAL, SURFACE.WOOD, SURFACE.TILE, SURFACE.SANDBAG, SURFACE.WOOD,
   SURFACE.METAL, SURFACE.WOOD, SURFACE.RUBBER, SURFACE.METAL, SURFACE.METAL, SURFACE.METAL,
-  SURFACE.METAL
+  SURFACE.METAL,
+  SURFACE.PLASTER, SURFACE.PLASTER, SURFACE.PLASTER, SURFACE.PLASTER, SURFACE.PLASTER, SURFACE.PLASTER,
+  SURFACE.METAL, SURFACE.METAL, SURFACE.METAL, SURFACE.WOOD, SURFACE.WOOD, SURFACE.FABRIC,
+  SURFACE.METAL, SURFACE.METAL, SURFACE.DIRT, SURFACE.DIRT, SURFACE.DIRT
 ];
 
 const GEN_FRAG = /* glsl */`
@@ -513,7 +519,7 @@ export class MaterialLibrary {
    *   whether it fills the screen or sits forty metres away, and no amount of
    *   render resolution recovers what the source never had. Memory is the
    *   reason it is not simply large — three arrays of `LAYER_COUNT` RGBA8
-   *   layers is 63MB at 512 and 252MB at 1024, before mipmaps.
+   *   layers is 168 MiB at 512 and 672 MiB at 1024, before mipmaps.
    * @param anisotropy  Requested max anisotropy, clamped to what the GPU has.
    */
   constructor(renderer, size = 512, anisotropy = 8) {
@@ -562,14 +568,10 @@ export class MaterialLibrary {
       rt.texture.minFilter = THREE.LinearMipmapLinearFilter;
       rt.texture.magFilter = THREE.LinearFilter;
       rt.texture.generateMipmaps = true;
-      // Anisotropy is what keeps a ground plane sharp at a grazing angle,
-      // which is most of the frame in a first-person game. Capping it at 8
-      // left the street mushy toward the horizon no matter how high the
-      // render resolution went, because the limit was the filter, not the
-      // sample count.
-      rt.texture.anisotropy = Math.min(
-        this.anisotropy, renderer.capabilities.getMaxAnisotropy()
-      );
+      // Preserve grazing-angle detail in the colour map. The native
+      // preset can filter the lower-frequency material channels more cheaply.
+      const budget = this.anisotropy === 4 && rt !== this._albedoRT ? 2 : this.anisotropy;
+      rt.texture.anisotropy = Math.min(budget, renderer.capabilities.getMaxAnisotropy());
     }
 
     // Published as soon as they exist, not once they are painted. The material
@@ -625,6 +627,12 @@ export class MaterialLibrary {
     const targets = [this._albedoRT, this._normalRT, this._ormRT];
     const prevTarget = renderer.getRenderTarget();
     const tDraw = performance.now();
+    // Allocate the complete chain once. Three otherwise regenerates the
+    // entire array after each layer draw, including all unfinished layers.
+    for (const target of targets) {
+      renderer.initRenderTarget(target);
+      target.texture.generateMipmaps = false;
+    }
 
     for (let layer = 0; layer < LAYER_COUNT; layer++) {
       const pass = this._passes[layer];
