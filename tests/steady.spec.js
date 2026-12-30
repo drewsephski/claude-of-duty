@@ -141,23 +141,31 @@ test('queued movement cannot refresh stale hitboxes or block the current anchor'
   expect(duel.poseAge(12)).toBe(Infinity);
 });
 
-test('normal array uses an actual two-channel framebuffer and builders are released', async ({ page }) => {
+test('two full material arrays and a three-layer mask replace separate channel maps', async ({ page }) => {
   const session = await boot(page, '?auto=1&quality=3&dynres=0');
   const result = await page.evaluate(() => {
     const { world, renderer, materialLibrary } = window.__game;
     const gl = renderer.getContext();
     const previous = renderer.getRenderTarget();
     try {
-      renderer.setRenderTarget(materialLibrary._normalRT, 0);
-      const bits = ['RED','GREEN','BLUE','ALPHA'].map(channel =>
-        gl.getFramebufferAttachmentParameter(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0,
-          gl['FRAMEBUFFER_ATTACHMENT_' + channel + '_SIZE']));
-      return { bits, retained: !!world.data.batches };
+      const attachments = materialLibrary._targets.map(target => {
+        renderer.setRenderTarget(target, 0);
+        const bits = ['RED','GREEN','BLUE','ALPHA'].map(channel =>
+          gl.getFramebufferAttachmentParameter(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0,
+            gl['FRAMEBUFFER_ATTACHMENT_' + channel + '_SIZE']));
+        return [target.width, target.depth, ...bits];
+      });
+      const retained = world.meshes.some(({ geometry }) => ['uv','aTint','aLayer','aWear','aShelter']
+        .some(name => geometry.attributes[name]?.array));
+      return { attachments, retained, builders: !!world.data.batches };
     } finally {
       renderer.setRenderTarget(previous);
     }
   });
-  expect(result).toEqual({ bits: [8,8,0,0], retained: false });
+  expect(result).toEqual({
+    attachments: [[512,56,8,8,8,8], [512,56,8,8,8,8], [768,3,8,0,0,0], [768,10,8,8,8,8]],
+    retained: false, builders: false
+  });
   session.assertClean();
 });
 

@@ -86,8 +86,8 @@ ${GLSL_NOISE}
 ${GLSL_LIGHTING}
 
 uniform sampler2DArray uAlbedoArray;
-uniform sampler2DArray uNormalArray;
-uniform sampler2DArray uOrmArray;
+uniform sampler2DArray uSurfaceArray;
+uniform sampler2DArray uMaskArray;
 uniform mat4 viewMatrix;
 uniform float uDetailStrength;
 uniform float uHitFlash;
@@ -118,9 +118,10 @@ void main(){
   // Nylon uses the weave of gear cloth without its camouflage print.
   // Layer 11 in the world atlas is striped market canvas.
   float tile = vLayer == 11. ? 17. : vLayer;
-  vec4 alb, nrm;
-  readSurface(tile, alb, nrm);
-  vec3 orm = texture(uOrmArray, vec3(vUv, tile)).rgb;
+  vec4 alb, surface;
+  readSurface(tile, alb, surface);
+  vec4 nrm = surfaceNormal(surface);
+  vec3 orm = vec3(surface.ba, alb.a);
 
   vec3 albedo = alb.rgb * vTint;
   // field wear: dust settles low on the body and on upward-facing gear
@@ -134,12 +135,12 @@ void main(){
   vec2 clothUV = vec2(vLocal.x + vLocal.z * .71, vLocal.y - vLocal.z * .45);
   clothUV += vec2(2.41, 1.13) * float(vBone);
   if (vLayer == 25.) {
-    float panel = alb.a;
+    float panel = texture(uMaskArray, vec3(vUv, 2.)).r;
     // Baked seam occlusion is deeper in the weave than on hard plates.
     albedo *= mix(1., .69 + .31 * orm.r, panel);
     // Layer in the cloth scan at the weave scale. Mips remove the fibres
     // before they alias as the operator moves away.
-    vec2 weave = texture(uNormalArray, vec3(vUv * 16., 17.)).xy - .5;
+    vec2 weave = texture(uSurfaceArray, vec3(vUv * 16., 17.)).xy - .5;
     nrm.xy += weave * panel * .48;
     float scuff = smoothstep(.09, .32, length(nrm.xy - .5)) * (1. - panel);
     rough = mix(.52 - scuff * .18, .82, panel);

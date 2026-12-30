@@ -33,12 +33,24 @@ export class MotionBuffer {
   push(frame, arrival, path = null) {
     const stamp = frame.stamp;
     if (!Number.isFinite(stamp) || stamp < 0 || stamp > 301 || stamp <= this.latest) return false;
+    // Never evict the displayed segment or a validated corner to accept
+    // a burst. Refused packets leave the latest accepted anchor intact.
+    if (this.frames.length + (path?.length ?? 0) >= 128) return false;
     const gap = stamp - this.latest;
     const held = this.frames.at(-1);
     if (!held) {
       this.position.fromArray(frame.p);
       this.cursor = stamp;
-    } else if (gap > .25 || path || (this.cursor >= this.recoveryEnd && stamp - this.cursor > .34)) {
+    } else if (gap > .1 && !path && this.frames.length === 1 && this.cursor === this.latest &&
+        unchangedAtRest(held, frame)) {
+      // A fresh, identical stationary pose needs no synthetic traversal.
+      // Break the presentation timestamp pair so no shot can cite an
+      // interpolated time inside the unobserved interval.
+      this.frames.length = 0;
+      this.cursor = stamp;
+      this.sourceStamp = this.recoveryEnd = -1;
+      this.correction = 0;
+    } else if (gap > .25 || path || (this.recoveryEnd < 0 && stamp - this.cursor > .34)) {
       this.recover(frame, path);
     } else {
       const variation = Math.abs(arrival - this.arrival - gap);
@@ -53,8 +65,6 @@ export class MotionBuffer {
     this.latest = stamp;
     this.arrival = arrival;
     this.frames.push(frame);
-    // Leave room for 450 ms of 60 Hz packets plus validated route corners.
-    if (this.frames.length > 64) this.frames.shift();
     return true;
   }
 
@@ -83,7 +93,10 @@ export class MotionBuffer {
       if (i < route.length) route[i].stamp = length;
     }
     this.correction = length;
-    const duration = Math.min(.45, frame.stamp - this.cursor, Math.max(.12, length / 13));
+    // Preserve short corrections but do not force a long detour into
+    // 450 ms. The 1.32 playback ceiling keeps a tick under 16 cm.
+    const travel = Math.max(Math.min(.45, length / 13), length / 14.4);
+    const duration = Math.min(frame.stamp - this.cursor, Math.max(.12, travel));
     this.cursor = frame.stamp - duration;
     this.recoveryEnd = frame.stamp;
     this.delay = Math.max(this.delay, .06);
@@ -156,6 +169,19 @@ export class MotionBuffer {
     this.sampled = true;
     return this;
   }
+}
+
+function unchangedAtRest(a, b) {
+  return a.grounded && b.grounded && !a.sliding && !b.sliding && !a.sprinting && !b.sprinting &&
+    a.reload < 0 && b.reload < 0 && a.crouch === b.crouch && a.aiming === b.aiming &&
+    // Lossy packets use float32 angles, reliable anchors use JSON doubles.
+    Math.abs(a.yaw - b.yaw) < 1e-6 && Math.abs(a.pitch - b.pitch) < 1e-6 &&
+    Math.abs(a.lean - b.lean) < 1e-6 &&
+    segmentLength(a.p, b.p) < .001 && atRest(a.v) && atRest(b.v);
+}
+
+function atRest(v) {
+  return !v || Math.hypot(v[0], v[1], v[2]) < .01;
 }
 
 function segmentLength(a, b) {

@@ -5,11 +5,9 @@ import { GLSL_NOISE } from '../render/shaders/noise.glsl.js';
 import { SURFACE } from '../physics/BVH.js';
 
 /**
- * Photographic and generated materials share
- * three tileable 2D texture arrays (albedo / normal+height / ORM). One array
- * means the whole static world draws with a single shader and a per-vertex
- * layer index, which keeps draw calls low while still giving each surface its
- * own macro, meso and micro detail.
+ * Photographic and generated materials share two tileable arrays indexed by
+ * vertex layer. Steel, glove and suit finishes use a separate single-channel
+ * mask array. Leaf cards keep their cutout alpha in place of metalness.
  */
 
 export const LAYER = {
@@ -492,11 +490,7 @@ void main(){
     // so they have to be linearised before the PBR pass ever sees them.
     vec3 srgb = clamp(albedoFn(uv, uLayer, h), 0.0, 1.0);
     vec3 lin = mix(srgb / 12.92, pow((srgb + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), srgb));
-    // The opaque steel layer can carry a filtered burnishing mask. Bake
-    // the anisotropic grain before mip generation instead of during recoil.
-    float mask = 1.;
-    if (uLayer == 14) mask = smoothstep(.49,.74,fbm(uv * vec2(7.,85.),3,.55));
-    outColor = vec4(lin, mask);
+    outColor = vec4(lin, ormFn(uv, uLayer, h).b);
   } else if(uOutput == 1){
     // Central differences: a forward difference biases the relief a half texel
     // toward the light and makes fine grain look like it is lit from one side.
@@ -509,9 +503,10 @@ void main(){
     // resolution changes; the 0.5 accounts for the two-texel central span.
     float strength = 6.0 * 0.5 * 0.0025 / texel;
     vec3 n = normalize(vec3((hx0-hx1)*strength, (hy0-hy1)*strength, 1.0));
-    outColor = vec4(n*0.5+0.5, h);
+    outColor = vec4(n.xy*0.5+0.5, ormFn(uv, uLayer, h).rg);
   } else {
-    outColor = vec4(ormFn(uv, uLayer, h), 1.0);
+    // Third draw only for brushed steel, before mip generation.
+    outColor = vec4(smoothstep(.49,.74,fbm(uv * vec2(7.,85.),3,.55)));
   }
 }
 `;
@@ -521,9 +516,8 @@ export class MaterialLibrary {
    * @param size  Edge of every layer in the material arrays. This is the hard
    *   ceiling on surface detail: at 512 a wall carries the same texel density
    *   whether it fills the screen or sits forty metres away, and no amount of
-   *   render resolution recovers what the source never had. Memory is the
-   *   reason it is not simply large — three arrays of `LAYER_COUNT` RGBA8
-   *   layers is 168 MiB at 512 and 672 MiB at 1024, before mipmaps.
+   *   render resolution recovers what the source never had. The
+   *   two full RGBA8 arrays occupy 112 MiB at 512 before mipmaps.
    * @param anisotropy  Requested max anisotropy, clamped to what the GPU has.
    * @param closeDetail  Preserve higher-resolution weapon and uniform maps.
    */
@@ -533,8 +527,8 @@ export class MaterialLibrary {
     this.renderer = renderer;
     this.size = size;
     this.albedo = null;
-    this.normal = null;
-    this.orm = null;
+    this.surface = null;
+    this.masks = null;
   }
 
   /**
@@ -566,13 +560,12 @@ export class MaterialLibrary {
     };
 
     this._albedoRT = new THREE.WebGLArrayRenderTarget(size, size, LAYER_COUNT, opts);
-    // Tangent normals face outwards. Store slope XY in renderable RG8 and
-    // reconstruct positive Z when sampled. No runtime path reads height.
-    this._normalRT = new THREE.WebGLArrayRenderTarget(size, size, LAYER_COUNT, { ...opts, format: THREE.RGFormat });
-    this._ormRT = new THREE.WebGLArrayRenderTarget(size, size, LAYER_COUNT, opts);
-    // Albedo and normals for five close-up surfaces cost 30 MiB with mips.
-    // Leave the much larger environment arrays and low-frequency ORM alone.
-    this._targets = [this._albedoRT, this._normalRT, this._ormRT];
+    // Two filtered reads per opaque surface. Albedo A holds metalness,
+    // surface RG holds normal XY, BA holds occlusion and roughness.
+    this._surfaceRT = new THREE.WebGLArrayRenderTarget(size, size, LAYER_COUNT, opts);
+    const maskSize = this.closeDetail ? Math.max(768, size) : size;
+    this._maskRT = new THREE.WebGLArrayRenderTarget(maskSize, maskSize, 3, { ...opts, format: THREE.RedFormat });
+    this._targets = [this._albedoRT, this._surfaceRT, this._maskRT];
     if (this.closeDetail) {
       const layers = (LAYER.SHOTGUN - LAYER.PISTOL + 1) * 2;
       this.detailRT = new THREE.WebGLArrayRenderTarget(768, 768, layers, opts);
@@ -594,8 +587,8 @@ export class MaterialLibrary {
     // factory is built while these are still blank so that map generation can
     // overlap the compile, and it captures whatever these are at that moment.
     this.albedo = this._albedoRT.texture;
-    this.normal = this._normalRT.texture;
-    this.orm = this._ormRT.texture;
+    this.surface = this._surfaceRT.texture;
+    this.masks = this._maskRT.texture;
 
     // Scratch height buffer, reused by every layer. Repeat wrapping keeps the
     // normal's neighbour taps seamless across the tile edge.
@@ -657,9 +650,13 @@ export class MaterialLibrary {
       } else {
         pass.render(renderer, this._heightRT);
         pass.uniforms.uHeight.value = this._heightRT.texture;
-        for (let o = 0; o < 3; o++) {
+        for (let o = 0; o < 2; o++) {
           pass.uniforms.uOutput.value = o;
           pass.render(renderer, targets[o], layer);
+        }
+        if (layer === LAYER.GUNMETAL) {
+          pass.uniforms.uOutput.value = 2;
+          pass.render(renderer, this._maskRT, 0);
         }
         pass.dispose();
       }

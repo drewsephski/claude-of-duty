@@ -1,5 +1,13 @@
 import { Vector3 } from 'three';
 
+// A guest sees a delayed host frame before the reliable shot travels back.
+// Allow one measured round trip plus up to 100 ms for interpolation and
+// presentation. Leave a tick for bracketing in the 32-sample, 120 Hz ring.
+export function rewindLimit(pingMs) {
+  const rtt = Number.isFinite(pingMs) ? Math.max(0, pingMs) : 100;
+  return Math.min(.25, .1 + rtt / 1000);
+}
+
 function snapshot(target, hitboxes) {
   return {
     target, stamp: -1, life: -1,
@@ -52,14 +60,14 @@ export class HitHistory {
 
   at(stamp, now, life, pingMs) {
     if (!Number.isFinite(stamp) || stamp < 0 || stamp > now) return null;
-    const limit = Math.min(.2, .1 + (pingMs ?? 100) / 1000);
     // Do not substitute an unrelated pose at the limit of the rewind window.
-    if (now - stamp > limit + 1e-6) return null;
+    if (now - stamp > rewindLimit(pingMs) + 1e-6) return null;
     const time = stamp;
     let newer = null;
     for (let i = this.count - 1; i >= Math.max(0, this.count - this.samples.length); i--) {
       const sample = this.samples[i % this.samples.length];
-      if (sample.life !== life || now - sample.stamp > .21) break;
+      // The older bracketing tick can precede the eligible shot window.
+      if (sample.life !== life) break;
       if (sample.stamp <= time) {
         if (time === sample.stamp) return sample;
         if (!newer || newer.stamp - sample.stamp > 1 / 60 + 1e-6) return null;

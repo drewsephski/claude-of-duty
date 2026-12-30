@@ -18,6 +18,11 @@ out vec3 vNormal;
 out vec2 vUv;
 out vec4 vDecal;
 void main(){
+  // Retired ring slots must not cover pixels until they are reused.
+  if (aDecal.z == 0.) {
+    gl_Position = vec4(2., 2., 2., 1.);
+    return;
+  }
   vWorldPos = position;
   vNormal = normal;
   vUv = uv;
@@ -54,7 +59,6 @@ void main(){
   vec3 albedo = vec3(0.1);
   float alpha = 0.0;
   float rough = 0.85;
-  float crater = 0.0;
 
   if(kind <= 3){
     // impact crater: a dark punched hole ringed by spalled, brighter material
@@ -63,7 +67,6 @@ void main(){
     float hole = 1.0 - smoothstep(0.16, 0.34, rr);
     float ring = (1.0 - smoothstep(0.30, 0.92, rr)) * (1.0 - hole);
     float spall = (1.0 - smoothstep(0.55, 1.0, rr)) * 0.55;
-    crater = hole;
 
     if(kind == 0){        // concrete / plaster / brick
       albedo = mix(vec3(0.62, 0.60, 0.56), vec3(0.030, 0.028, 0.026), hole);
@@ -90,13 +93,14 @@ void main(){
   } else if(kind == 4){
     float n = fbm(c * 2.2 + seed * 17.0, 4, 0.55);
     float mask = 1.0 - smoothstep(0.25, 1.0, r + (n - 0.5) * 0.6);
-    albedo = vec3(0.020, 0.018, 0.016);
-    alpha = mask * 0.8;
+    // Feather ash into the pavement and preserve some of its texture.
+    albedo = mix(vec3(.018,.015,.012), vec3(.085,.071,.058), n);
+    alpha = mask * (.85 - .29 * n);
     rough = 0.95;
   } else if (kind == 6) {
     float edge = fbm(c * 4.6 + seed * 19., 4, .54);
     float pool = length(c * vec2(1.23, .95)) + (edge - .5) * .31;
-    alpha = 1. - smoothstep(vDecal.w - .05, vDecal.w, pool);
+    alpha = .86 * (1. - smoothstep(vDecal.w - .08, vDecal.w, pool));
     albedo = mix(vec3(.042,.001,.001),vec3(.19,.004,.003),edge);
     rough = .21;
   } else {
@@ -120,15 +124,16 @@ void main(){
 
   vec3 V = normalize(uCameraPos - vWorldPos);
   vec3 N = normalize(vNormal);
-  // craters read as depth by tilting the normal inward
-  N = normalize(N - normalize(vec3(c.x, 0.0, c.y)) * crater * 0.0);
   float viewDepth = -(viewMatrix * vec4(vWorldPos, 1.0)).z;
   SurfaceOut s = shadeSurface(vWorldPos, N, V, albedo, rough, kind == 2 ? 0.85 : 0.0, 1.0, viewDepth, 1.0, 0.0);
 
   float dist = distance(uCameraPos, vWorldPos);
   float fogAmount = 1.0 - exp(-dist * uFogDensity);
-  outDirect = vec4(s.direct * (1.0 - fogAmount), alpha);
-  outAmbient = vec4(mix(s.ambient, uFogColor, fogAmount), alpha);
+  vec3 direct = s.direct * (1.0 - fogAmount);
+  vec3 ambient = mix(s.ambient, uFogColor, fogAmount);
+  // Native has only one HDR attachment, including for decals in shade.
+  outDirect = vec4(uForward ? direct + ambient : direct, alpha);
+  outAmbient = vec4(ambient, alpha);
   // Zero alpha preserves the underlying surface normal and motion vectors.
   outNormal = vec4(0.);
   outVelocity = vec4(0.);
@@ -142,7 +147,7 @@ void main(){
  */
 export class DecalSystem {
   constructor(lightUniforms, budget = 256) {
-    this.budget = budget;
+    this._budget = budget;
     /** Allocated size. The live budget may shrink below it, never above. */
     this.capacity = budget;
     this.next = 0;
@@ -196,6 +201,7 @@ export class DecalSystem {
       polygonOffset: true,
       polygonOffsetFactor: -4,
       polygonOffsetUnits: -6,
+      forceSinglePass: true,
       side: THREE.DoubleSide
     });
     delete this.material.uniforms.viewMatrix;   // three provides it for us
@@ -209,18 +215,30 @@ export class DecalSystem {
     this.active = new Uint8Array(budget);
   }
 
+  get budget() { return this._budget; }
+
+  set budget(value) {
+    this._budget = Math.min(this.capacity, Math.max(1, value));
+    if (this.count > this.budget) {
+      this.active.fill(0, this.budget);
+      this.count = this.budget;
+      this.geometry.setDrawRange(0, this.count * 6);
+    }
+    this.next %= this.budget;
+  }
+
   add(point, normal, kind, size, { seed = Math.random(), life = 46, tangentHint = null } = {}) {
     const i = this.next;
     this.next = (this.next + 1) % this.budget;
-    this.count = Math.min(this.count + 1, this.budget);
+    this.count = Math.max(this.count, i + 1);
 
     _n.copy(normal).normalize();
     if (tangentHint) {
-      _t.copy(tangentHint).sub(_n.clone().multiplyScalar(tangentHint.dot(_n)));
+      _t.copy(tangentHint).addScaledVector(_n, -tangentHint.dot(_n));
       if (_t.lengthSq() < 1e-6) _t.set(1, 0, 0);
     } else {
       _t.set(_n.z, _n.x, _n.y);
-      _t.sub(_n.clone().multiplyScalar(_t.dot(_n)));
+      _t.addScaledVector(_n, -_t.dot(_n));
       if (_t.lengthSq() < 1e-6) _t.set(1, 0, 0);
     }
     _t.normalize();
@@ -231,11 +249,9 @@ export class DecalSystem {
     const h = size * 0.5;
     const base = i * 4;
     _p.copy(point).addScaledVector(_n, 0.006);
-    const corners = [
-      [-h, -h], [h, -h], [h, h], [-h, h]
-    ];
     for (let k = 0; k < 4; k++) {
-      const [cu, cv] = corners[k];
+      const cu = k === 1 || k === 2 ? h : -h;
+      const cv = k >= 2 ? h : -h;
       const vi = (base + k) * 3;
       this.positions[vi] = _p.x + _t.x * cu + _b.x * cv;
       this.positions[vi + 1] = _p.y + _t.y * cu + _b.y * cv;
@@ -253,20 +269,22 @@ export class DecalSystem {
     this.aPos.needsUpdate = true;
     this.aNrm.needsUpdate = true;
     this.aDecal.needsUpdate = true;
-    this.geometry.setDrawRange(0, this.count * 6 === 0 ? 0 : this.budget * 6);
+    this.geometry.setDrawRange(0, this.count * 6);
     return i;
   }
 
   update(dt) {
     let dirty = false;
-    for (let i = 0; i < this.budget; i++) {
+    for (let i = 0; i < this.count; i++) {
       if (!this.active[i]) continue;
       this.ages[i] += dt;
       const t = this.ages[i] / this.lifetimes[i];
-      if (this.decal[i * 16] === DECAL.POOL) {
-        const radius = 0.83 * (1 - Math.exp(-this.ages[i] * 0.85));
+      if (this.decal[i * 16] === DECAL.POOL && this.ages[i] - dt < 10) {
+        const radius = this.ages[i] > 10 ? .83 : .83 * (1 - Math.exp(-this.ages[i] * .85));
+        dirty = true;
         for (let k = 0; k < 4; k++) this.decal[i * 16 + k * 4 + 3] = radius;
       }
+      if (t < .75) continue;
       if (t >= 1) {
         this.active[i] = 0;
         for (let k = 0; k < 4; k++) this.decal[(i * 4 + k) * 4 + 2] = 0;
@@ -274,11 +292,16 @@ export class DecalSystem {
         continue;
       }
       // hold full opacity, then fade over the last quarter of the lifetime
-      const f = t < 0.75 ? 1 : 1 - (t - 0.75) / 0.25;
+      const f = (1 - t) * 4;
       for (let k = 0; k < 4; k++) this.decal[(i * 4 + k) * 4 + 2] = f;
       dirty = true;
     }
-    if (dirty) this.aDecal.needsUpdate = true;
+    if (dirty) {
+      this.aDecal.needsUpdate = true;
+      while (this.count && !this.active[this.count - 1]) this.count--;
+      this.geometry.setDrawRange(0, this.count * 6);
+      if (!this.count) this.next = 0;
+    }
   }
 
   clear() {

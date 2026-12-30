@@ -391,18 +391,18 @@ vec4 surfaceNormal(vec4 packedNormal) {
   float z = sqrt(max(0., 1. - dot(xy, xy)));
   return vec4(packedNormal.xy, .5 + .5*z, 1.);
 }
-void readSurface(float layer, out vec4 color, out vec4 normal) {
+void readSurface(float layer, out vec4 color, out vec4 surface) {
 #ifdef CLOSE_DETAIL
-  // Pistol through shotgun, alternating albedo and tangent-space normals.
+  // Pistol through shotgun, alternating albedo and packed surface data.
   if (layer >= 23. && layer <= 27.) {
     float slice = (layer - 23.) * 2.;
     color = texture(uCloseDetail, vec3(vUv, slice));
-    normal = texture(uCloseDetail, vec3(vUv, slice + 1.));
+    surface = texture(uCloseDetail, vec3(vUv, slice + 1.));
     return;
   }
 #endif
   color = texture(uAlbedoArray, vec3(vUv, layer));
-  normal = surfaceNormal(texture(uNormalArray, vec3(vUv, layer)));
+  surface = texture(uSurfaceArray, vec3(vUv, layer));
 }
 
 vec3 perturbNormal(vec3 N, vec2 texcoord, vec3 mapN){
@@ -479,8 +479,8 @@ vec3 roomLight(vec2 pane, vec3 normal, vec3 view, float seed) {
 }
 #endif
 uniform sampler2DArray uAlbedoArray;
-uniform sampler2DArray uNormalArray;
-uniform sampler2DArray uOrmArray;
+uniform sampler2DArray uSurfaceArray;
+uniform sampler2DArray uMaskArray;
 uniform mat4 viewMatrix;
 uniform vec4 uJitter;
 uniform float uDetailStrength;
@@ -597,31 +597,29 @@ void main(){
   // surfaces need the cost of stochastic tiling.
   bool regular = uForward || uViewmodelLight > 0. || layer >= 19. || layer == 11. || layer == 13. || layer == 8. || layer <= 5.;
   TileBlend tb = tileBlend(vUv, regular || viewDist > 55.);
-  vec4 alb, nrm;
-  vec3 orm;
+  vec4 alb, surface;
 #ifdef FOLIAGE
-  // Reject the gaps in the leaf cards before fetching surface detail.
-  // Foliage maps use uniform matte ORM and vertex-baked occlusion.
   alb = texture(uAlbedoArray, vec3(vUv, layer));
   if (alb.a < .38) discard;
-  nrm = surfaceNormal(textureGrad(uNormalArray, vec3(vUv, layer), tb.dx, tb.dy));
-  orm = vec3(1., .91, 0.);
+  surface = textureGrad(uSurfaceArray, vec3(vUv, layer), tb.dx, tb.dy);
+  vec3 orm = vec3(1., .91, 0.);
 #else
   if (uForward || uViewmodelLight > 0.) {
-    readSurface(layer, alb, nrm);
-    orm = texture(uOrmArray, vec3(vUv, layer)).rgb;
+    readSurface(layer, alb, surface);
   } else {
     alb = tiled(uAlbedoArray, tb, layer);
-    nrm = surfaceNormal(tiled(uNormalArray, tb, layer));
-    orm = tiled(uOrmArray, tb, layer).rgb;
+    surface = tiled(uSurfaceArray, tb, layer);
   }
+  vec3 orm = vec3(surface.ba, alb.a);
 #endif
-
+  vec4 nrm = surfaceNormal(surface);
   if (sand > .01) {
     vec3 drift = vec3(vUv, 10.);
-    alb = mix(alb, textureGrad(uAlbedoArray, drift, tb.dx, tb.dy), sand);
-    nrm = mix(nrm, surfaceNormal(textureGrad(uNormalArray, drift, tb.dx, tb.dy)), sand);
-    orm = mix(orm, textureGrad(uOrmArray, drift, tb.dx, tb.dy).rgb, sand);
+    vec4 sandColor = textureGrad(uAlbedoArray, drift, tb.dx, tb.dy);
+    vec4 sandSurface = textureGrad(uSurfaceArray, drift, tb.dx, tb.dy);
+    alb = mix(alb, sandColor, sand);
+    nrm = mix(nrm, surfaceNormal(sandSurface), sand);
+    orm = mix(orm, vec3(sandSurface.ba, sandColor.a), sand);
   }
 
   // meso-scale world-space break-up so tiling never reads as a grid
@@ -723,7 +721,7 @@ void main(){
   bool bay = layer >= 39. && layer <= 43. && vUv.x >= 0.;
   if ((bay || layer == 29.) && viewDist < 32.) {
     vec2 detailUV = vec2(vWorldPos.x + vWorldPos.z, vWorldPos.y) * .92;
-    vec3 detail = texture(uNormalArray, vec3(detailUV, 0.)).rgb - .5;
+    vec3 detail = texture(uSurfaceArray, vec3(detailUV, 0.)).rgb - .5;
     float amount = (1. - smoothstep(17.,32.,viewDist)) * (bay ? .54 : .33);
     nrm.xy += detail.xy * amount;
     albedo *= 1. + amount * (detail.x - detail.y);
@@ -733,7 +731,7 @@ void main(){
     // steel scan for long, non-repeating stains and patches of bare lime.
     float along = abs(vNormal.z) > .5 ? vWorldPos.x : vWorldPos.z;
     vec2 runoff = vec2(along * .52, vWorldPos.y * .058 + macro);
-    float deposit = texture(uOrmArray, vec3(runoff, 7.)).g;
+    float deposit = texture(uSurfaceArray, vec3(runoff, 7.)).a;
     float streak = smoothstep(.51, .82, deposit) * (.19 + .24 * macro2);
     albedo *= 1. - streak * vec3(.82,.93,1.);
     splash *= .64 + deposit;
@@ -769,7 +767,7 @@ void main(){
              || all(lessThan(abs(vUv - .7), vec2(.001))))) {
     // Road dust gets caught on the sills and streaks down the clear coat.
     vec2 panel = vec2(vWorldPos.x + vWorldPos.z, vWorldPos.y);
-    float grit = texture(uOrmArray, vec3(panel * vec2(.86, .43), 7.)).g;
+    float grit = texture(uSurfaceArray, vec3(panel * vec2(.86, .43), 7.)).a;
     float dirt = (1. - smoothstep(.26, 1.26, panel.y + .26 * (grit - .5)))
                * (.32 + .48 * grit);
     albedo = mix(albedo * .73, vec3(.12,.085,.052), dirt);
@@ -784,13 +782,13 @@ void main(){
   }
   if (uViewmodelLight > 0. && layer == 14.) {
     // Burnishing follows local surface UVs so it stays put during recoil.
-    float polish = alb.a;
+    float polish = texture(uMaskArray, vec3(vUv, 0.)).r;
     rough = mix(rough,.32,polish*.76 * ao);
     albedo *= .57 + .34 * polish;
   }
   if (uViewmodelLight > 0. && layer == 17.) {
     // Vary the dye within the weave without tinting the rubber panels.
-    albedo *= mix(.42, 1.3, alb.a);
+    albedo *= mix(.42, 1.3, texture(uMaskArray, vec3(vUv, 1.)).r);
   }
 
   vec3 mapN = nrm.xyz * 2.0 - 1.0;

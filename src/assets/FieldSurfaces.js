@@ -11,6 +11,7 @@ uniform sampler2D uSource;
 uniform int uOutput;
 uniform vec3 uTint;
 uniform bool uPickup;
+uniform bool uFoliage;
 uniform bool uSuit;
 uniform bool uGlove;
 uniform bool uBark;
@@ -19,7 +20,7 @@ ${GLSL_NOISE}
 
 // Bake the recessed radiator, slats, twin reflectors and indicators into
 // the truck's three material maps once, before mip generation.
-vec3 fascia(vec2 uv) {
+vec3 fascia(vec2 uv, int channel) {
   vec2 p = (uv - vec2(.44, .82)) / vec2(1.24, .78) - vec2(0., .124);
   float rib = fract((p.y + .11) * 32.);
   float slat = smoothstep(.54, .64, rib) - smoothstep(.87, .99, rib);
@@ -40,21 +41,22 @@ vec3 fascia(vec2 uv) {
     slope = lens * glass * .51 + vec2(fluting * .11, 0.);
     orm = vec3(.91, .22, .23);
   }
-  if (uOutput == 0) return base;
-  if (uOutput == 1) return .5 + .5 * normalize(vec3(slope, 1.));
+  if (channel == 0) return base;
+  if (channel == 1) return .5 + .5 * normalize(vec3(slope, 1.));
   return orm;
 }
 void main() {
   float halfTexel = .5 / float(textureSize(uSource, 0).x);
   vec2 uv = clamp(vUv, halfTexel, 1. - halfTexel);
-  uv.y = (uv.y + float(uOutput)) / 3.;
+  vec3 orm = texture(uSource, vec2(uv.x, (uv.y + 2.) / 3.)).rgb;
+  uv.y = (uv.y + float(min(uOutput, 1))) / 3.;
   vec4 sampleColor = texture(uSource, uv);
   vec3 c = sampleColor.rgb;
-  if (uOutput == 0) {
+  if (uOutput != 1) {
     c = mix(c / 12.92, pow((c + .055) / 1.055, vec3(2.4)), step(.04045, c));
     c *= uTint;
     // Print on the garment once so that mip filtering softens the pattern
-    // at distance. Alpha retains the fabric mask for the weave and sheen.
+    // at distance. Store the panel mask separately for weave and sheen.
     if (uSuit) {
       float panel = smoothstep(.08, .39, c.r);
       float pattern = fbm(vUv * vec2(42., 69.), 3, .55);
@@ -78,20 +80,24 @@ void main() {
   }
   // Bake handling marks into the source UVs before mip filtering. Dry
   // deposits collect in recesses, exposed metal gets a rubbed satin finish.
-  if (uWeapon && uOutput != 1) {
-    vec3 orm = texture(uSource, vec2(uv.x, (vUv.y + 2.) / 3.)).rgb;
+  if (uWeapon) {
     float streak = fbm(vUv * vec2(38., 290.), 3, .52);
     float oil = smoothstep(.42, .69, fbm(vUv * 23., 3, .56) + .18 * (streak - .5));
     float polished = smoothstep(.28, .82, orm.b) * orm.r * oil;
     float residue = (1. - smoothstep(.36, .91, orm.r)) * (.06 + streak * .22);
-    if (uOutput == 0) {
+    if (uOutput != 1) {
       c = mix(c * (1. + .15 * (streak - .5) - .1 * oil), vec3(.13,.092,.061), residue);
     } else {
-      c.g = clamp(c.g + residue - .16 * polished + .10 * (streak - .5), .15, 1.);
+      orm.g = clamp(orm.g + residue - .16 * polished + .10 * (streak - .5), .15, 1.);
     }
   }
-  if (uPickup && vUv.x > .41 && vUv.y > .805) c = fascia(vUv);
-  outColor = vec4(c, sampleColor.a);
+  if (uPickup && vUv.x > .41 && vUv.y > .805) {
+    c = fascia(vUv, uOutput);
+    orm = fascia(vUv, 2);
+  }
+  if (uOutput == 0) outColor = vec4(c, uFoliage ? sampleColor.a : orm.b);
+  else if (uOutput == 1) outColor = vec4(c.xy, orm.rg);
+  else outColor = vec4(sampleColor.a);
 }
 `;
 
@@ -155,7 +161,7 @@ export function loadSurfaces(layer) {
   add(layer.GRASS, 'grass');
 
   const pass = new FullscreenPass(COPY, {
-    uPickup: { value: false }, uWeapon: { value: false }, uSuit: { value: false },
+    uFoliage: { value: false }, uPickup: { value: false }, uWeapon: { value: false }, uSuit: { value: false },
     uGlove: { value: false }, uBark: { value: false },
     uSource: { value: null }, uOutput: { value: 0 }, uTint: { value: new THREE.Vector3() }
   });
@@ -176,12 +182,17 @@ export function loadSurfaces(layer) {
       pass.uniforms.uPickup.value = index === layer.PICKUP;
       pass.uniforms.uSource.value = texture;
       pass.uniforms.uTint.value.fromArray(tint);
-      for (let channel = 0; channel < 3; channel++) {
+      pass.uniforms.uFoliage.value = index === layer.OLIVE || index === layer.BUSH || index === layer.GRASS;
+      for (let channel = 0; channel < 2; channel++) {
         pass.uniforms.uOutput.value = channel;
         pass.render(renderer, targets[channel], index);
-        if (detailRT && channel < 2 && index >= layer.PISTOL && index <= layer.SHOTGUN) {
+        if (detailRT && index >= layer.PISTOL && index <= layer.SHOTGUN) {
           pass.render(renderer, detailRT, 2 * (index - layer.PISTOL) + channel);
         }
+      }
+      if (index === layer.GEAR_CLOTH || index === layer.SUIT) {
+        pass.uniforms.uOutput.value = 2;
+        pass.render(renderer, targets[2], index === layer.GEAR_CLOTH ? 1 : 2);
       }
       texture.dispose();
     },

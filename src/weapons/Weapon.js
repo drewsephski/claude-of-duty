@@ -87,6 +87,10 @@ export class Weapon {
 
   cycleFireMode() {
     if (this.spec.semiOnly) return FIRE_MODE_NAME[this.fireMode];
+    // A selector change cancels the old burst. Otherwise its remaining
+    // rounds can block sprint and fire when the selector cycles back.
+    this.burstRemaining = this.bufferTime = 0;
+    this.player.wantsFire = this.triggerHeld;
     this.fireMode = (this.fireMode + 1) % 3;
     this.audio?.playSelector(this.player.eye);
     return FIRE_MODE_NAME[this.fireMode];
@@ -215,7 +219,9 @@ export class Weapon {
     // legal round should survive the cooldown. Never bank a whole queue.
     this.raiseTime = Math.max(0, this.raiseTime - dt);
     this.bufferTime = Math.max(0, this.bufferTime - dt);
-    if (this.triggerPulled) this.bufferTime = this.raiseTime + .05;
+    // The shotgun and sniper rifle have long cycles. Allow a single
+    // late tap without changing the cadence of held automatic fire.
+    if (this.triggerPulled) this.bufferTime = this.raiseTime + (this.spec.semiOnly ? .083 : .05);
     this.triggerPulled = false;
     if (this.player.sprinting || this.raiseTime > 0 || !this.player.alive) return;
 
@@ -225,14 +231,15 @@ export class Weapon {
     } else if (this.fireMode === FIRE_MODE.SEMI) {
       wantShot = this.bufferTime > 0;
     } else {
-      if (this.bufferTime > 0 && this.burstRemaining === 0) this.burstRemaining = 3;
-      this.bufferTime = 0;
-      wantShot = this.burstRemaining > 0;
+      // Commit a three-round burst only when the first shot is legal.
+      // An early tap can expire while waiting for the previous cooldown.
+      if (this.burstRemaining > 0) this.bufferTime = 0;
+      wantShot = this.burstRemaining > 0 || this.bufferTime > 0;
     }
     if (wantShot && this.canFire()) {
       this.bufferTime = 0;
       this.fire(time);
-      if (this.fireMode === FIRE_MODE.BURST) this.burstRemaining--;
+      if (this.fireMode === FIRE_MODE.BURST) this.burstRemaining = (this.burstRemaining || 3) - 1;
     } else if (wantShot && this.ammo <= 0 && this.fireTimer <= 0 && !this.reloading) {
       this.bufferTime = 0;
       this.fireTimer = 0.22;

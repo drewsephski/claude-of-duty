@@ -8,11 +8,21 @@ import { BVH } from '../physics/BVH.js';
 import { MapGenerator, MAP, groundHeightAt } from './MapGenerator.js';
 import { ClothSystem, CableSystem } from './ClothSystem.js';
 
+// The district is immutable. Once WebGL owns a copy, material attributes
+// have no CPU readers. Preserve positions, normals, indices and all bounds
+// for geometric queries. Context loss rebuilds the entire scene at startup.
+function releaseMaterialData() {
+  this.array = null;
+}
+
 // Separate index buffers let the camera and each shadow cascade discard
 // sections of the map-wide meshes. All cells share the vertex upload.
 export function staticCells(batch, applyShelter = null) {
   const source = batch.build(true);
   applyShelter?.(source);
+  for (const key of ['uv', 'aTint', 'aLayer', 'aWear', 'aShelter']) {
+    source.attributes[key]?.onUpload(releaseMaterialData);
+  }
   if (!['props', 'ground', 'foliage', 'perimeter', 'clutter', 'market'].includes(batch.name)) return [source];
   // Distant scenery never casts into the playable area. Coarser cells
   // amortize draw submission while retaining tight bounds on each batch.

@@ -3,7 +3,7 @@ import { CharacterRig } from '../game/CharacterRig.js';
 import { createHitboxes, poseHitboxes } from '../game/Character.js';
 import { movementPath, validOrigin } from './DuelValidation.js';
 import { MotionBuffer } from './MotionBuffer.js';
-import { HitHistory } from './HitHistory.js';
+import { HitHistory, rewindLimit } from './HitHistory.js';
 import { SURFACE_NAMES } from '../physics/BVH.js';
 import { SeededRandom } from '../core/SeededRandom.js';
 import { GRENADE } from '../combat/Combat.js';
@@ -43,6 +43,7 @@ export class OnlineDuel {
     this.direction = new THREE.Vector3();
     this.before = new THREE.Vector3();
     this.lastSent = this.lastSendTime = -1;
+    this.nextSendTime = 0;
     this.nextRequest = this.nextResponse = 0;
     this.metrics = { sent: 0, serviced: 0, received: 0, held: 0, samples: 0,
       maxCorrection: 0, maxAge: 0, rejected: Object.create(null), confirmed: 0, confirmMs: 0 };
@@ -199,8 +200,13 @@ export class OnlineDuel {
     if (!player.alive || !match.elapsed || this.remotePaused || match.ended || this.countdown > 0) return;
     const now = performance.now();
     const fast = this.room.binaryMotion && this.room.motion?.readyState === 'open';
-    const interval = 1 / (fast ? 60 : 40);
-    if (!reliable && (match.elapsed - this.lastSent < interval - 1e-6 || now - this.lastSendTime < 9)) return;
+    // Pace transport in wall time. A 16/17/17 ms display cadence can
+    // alternate one and three simulation ticks per frame. Requiring two
+    // ticks since the last send loses a third of the available updates.
+    const period = 1000 / (fast ? 60 : 40);
+    const deadline = this.lastSent < 0 ? now : this.nextSendTime;
+    if (!reliable && (match.elapsed <= this.lastSent || now - this.lastSendTime < period * .6 ||
+        now < deadline - period * .24)) return;
     const pose = {
       type: 'pose', life: this.localLife, stamp: match.elapsed, p: player.position.toArray(),
       v: player.velocity.toArray(), sliding: player.sliding, sprinting: player.sprinting,
@@ -211,6 +217,9 @@ export class OnlineDuel {
     };
     if (reliable) this.room.send(pose);
     else if (this.room.sendPose(pose) === false) return;
+    // Preserve phase through small scheduling errors. A long stall or a
+    // reliable resync starts a fresh period, never a burst of overdue poses.
+    this.nextSendTime = (reliable || now > deadline + period * .5 ? now : deadline) + period;
     this.lastSent = match.elapsed;
     this.lastSendTime = now;
     this.metrics.sent++;
@@ -323,7 +332,9 @@ export class OnlineDuel {
     // Keep the reliable shot effects, but never trace against another pose.
     if (this.host) {
       if (data.seenLife !== this.localLife) return this.reject('life');
-      if (data.seen < 0 || game.match.elapsed - data.seen > .21) return this.reject('stale-target');
+      if (data.seen < 0 || game.match.elapsed - data.seen > rewindLimit(this.room.ping) + 1e-6) {
+        return this.reject('stale-target');
+      }
       if (this.poseAge() > .21 || Math.abs(data.stamp - this.motion.latest) > .21) return this.reject('stale-shooter');
     }
     const history = this.history?.at(data.seen, game.match.elapsed, this.localLife, this.room.ping);

@@ -8,6 +8,18 @@ export function installDuelScenario({ rtt, loss, outage, jitter, stall }) {
   const round = room.round;
   const base = rtt * (d.host ? .35 : .65);
   const stats = { injected: { rtt, loss, outage, jitter, stall }, sends: [], arrivals: [], displayed: [] };
+  // The age on receipt includes travel in both directions, interpolation
+  // and the time the last submitted frame stayed on the guest's screen.
+  if (d.host) {
+    const receive = d.receiveShot.bind(d);
+    stats.rewindAges = [];
+    d.receiveShot = packet => {
+      if (!packet.pellet && packet.seen >= 0 && packet.seenLife === d.localLife) {
+        stats.rewindAges.push((g.match.elapsed - packet.seen) * 1000);
+      }
+      return receive(packet);
+    };
+  }
   for (const key of Object.keys(d.metrics ?? {})) d.metrics[key] = key === 'rejected' ? {} : 0;
   const start = performance.now();
   // Delay just one client's animation callback, leaving the browser free
@@ -118,6 +130,10 @@ export function summarizeDuel(samples, stats) {
     own.networkMs = transit.length ? stats(transit) : null;
     own.motionMs = motion.length ? stats(motion) : null;
     own.hitRate = own.player.shots ? own.player.hits / own.player.shots : null;
+    if (own.rewindAges) {
+      own.rewindMs = own.rewindAges.length ? stats(own.rewindAges) : null;
+      delete own.rewindAges;
+    }
     own.meanConfirmMs = own.metrics?.confirmed ? own.metrics.confirmMs / own.metrics.confirmed : null;
     delete own.arrivals;
     delete own.displayed;

@@ -1,6 +1,6 @@
 # Native Retina profiling
 
-See the [memory and stall investigation](STEADY.md), [previous native results](PACING.md) and [earlier gameplay measurements](SMOOTHNESS.md).
+See the [10-minute M4 run and 1v1 tests](SUSTAIN.md), [memory and stall investigation](STEADY.md), [previous native results](PACING.md) and [earlier gameplay measurements](SMOOTHNESS.md).
 
 ## Reproduce
 

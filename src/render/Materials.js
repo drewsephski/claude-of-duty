@@ -37,8 +37,8 @@ export class MaterialFactory {
     return {
       ...this.lightUniforms,
       uAlbedoArray: { value: this.lib.albedo },
-      uNormalArray: { value: this.lib.normal },
-      uOrmArray: { value: this.lib.orm },
+      uSurfaceArray: { value: this.lib.surface },
+      uMaskArray: { value: this.lib.masks },
       uPrevModelMatrix: { value: new THREE.Matrix4() },
       uPrevModelValid: { value: 0 },
       uDetailStrength: { value: 1.0 }
@@ -104,8 +104,8 @@ export class MaterialFactory {
       uniforms: {
         ...this.lightUniforms,
         uAlbedoArray: { value: this.lib.albedo },
-        uNormalArray: { value: this.lib.normal },
-        uOrmArray: { value: this.lib.orm },
+        uSurfaceArray: { value: this.lib.surface },
+        uMaskArray: { value: this.lib.masks },
         uDetailStrength: { value: 1.0 },
         uLocalProbe: { value: new THREE.Vector4(0,0,0,0) },
         uHitFlash: { value: 0 },

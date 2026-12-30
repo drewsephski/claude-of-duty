@@ -104,7 +104,7 @@ export async function retainedMemory(page) {
       const seen = new Set(), bytes = {};
       for (const { geometry } of world.meshes) {
         for (const [name, attr] of Object.entries({ ...geometry.attributes, index: geometry.index })) {
-          if (!attr || seen.has(attr.array.buffer)) continue;
+          if (!attr?.array || seen.has(attr.array.buffer)) continue;
           seen.add(attr.array.buffer);
           bytes[name] = (bytes[name] || 0) + attr.array.buffer.byteLength;
         }
