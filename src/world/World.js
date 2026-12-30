@@ -13,7 +13,7 @@ import { ClothSystem, CableSystem } from './ClothSystem.js';
 function staticCells(batch, applyShelter) {
   const source = batch.build();
   applyShelter(source);
-  if (!['props', 'ground', 'foliage', 'perimeter', 'clutter'].includes(batch.name)) return [source];
+  if (!['props', 'ground', 'foliage', 'perimeter', 'clutter', 'market'].includes(batch.name)) return [source];
   const cellSize = batch.name === 'ground' ? 32 : 20;
   const cells = new Map();
   const point = new THREE.Vector3();

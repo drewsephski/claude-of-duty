@@ -14,6 +14,7 @@ test('friends connect, trade shots, respawn and leave a private room', async ({ 
     const code = await address.textContent();
     const remote = await boot(guest, '#duel=bazaar-' + code);
     await guest.getByRole('button', { name: 'Join duel' }).click();
+    await guest.locator('.friends [data-id="smg"]').click();
     const both = fn => Promise.all([page, guest].map(fn));
     await both(async p => {
       const ready = p.getByRole('button', { name: 'Ready up' });
@@ -21,6 +22,21 @@ test('friends connect, trade shots, respawn and leave a private room', async ({ 
       await ready.click();
     });
     await both(p => p.waitForFunction(() => window.__game.match.elapsed > 1.5));
+    const links = await both(p => p.evaluate(() => {
+      const { room, rival } = window.__game.online;
+      return [room.motion?.readyState, room.motion?.ordered, room.motion?.maxRetransmits, rival.rig.weaponId];
+    }));
+    expect(links).toEqual([['open', false, 0, 'smg'], ['open', false, 0, 'carbine']]);
+    // Delay and drop some movement updates independently of reliable shots.
+    await guest.evaluate(() => {
+      const { room } = window.__game.online;
+      const send = room.sendPose.bind(room);
+      let n = 0;
+      room.sendPose = pose => {
+        n++;
+        if (n % 9) setTimeout(() => send(pose), n % 3 ? 45 : 90);
+      };
+    });
     const state = p => p.evaluate(() => {
       const g = window.__game;
       return [g.match.scores.A, g.match.scores.B, g.director.agents.length, g.director.characters.length];

@@ -31,15 +31,15 @@ const _inverse = new THREE.Matrix4();
 const _local = new THREE.Vector3();
 const _geometryCache = new Map();
 
-function soldierGeometry(team, variant) {
-  const key = `${team}:${variant}`;
+function soldierGeometry(team, variant, weaponId = null) {
+  const key = `${team}:${variant}:${weaponId}`;
   let geo = _geometryCache.get(key);
   if (!geo) {
     // Cosmetic cache hits must never advance a bot's gameplay RNG.
     const seed = 131 + variant * 31 + team.charCodeAt(0);
     geo = {
-      near: buildSoldier(team, variant, new SeededRandom(seed)),
-      far: buildSoldier(team, variant, new SeededRandom(seed), true)
+      near: buildSoldier(team, variant, new SeededRandom(seed), false, weaponId),
+      far: buildSoldier(team, variant, new SeededRandom(seed), true, weaponId)
     };
     _geometryCache.set(key, geo);
   }
@@ -76,7 +76,8 @@ export class Character {
       a: new THREE.Vector3(), b: new THREE.Vector3(), def: d
     }));
 
-    this.models = soldierGeometry(team, variant ?? 0);
+    this.variant = variant ?? 0;
+    this.models = soldierGeometry(team, this.variant);
     this.material = factory.createCharacter(prevViewProjection);
     this.mesh = new THREE.Mesh(this.models.near, this.material);
     // Bones produce world positions. Each instance needs its own bounds,
@@ -97,6 +98,13 @@ export class Character {
       this.mesh.userData.shadowMaterial = this.shadowMaterial;
       this.mesh.userData.shadowProxy = this.models.far;
     }
+  }
+
+  equip(weaponId) {
+    this.models = soldierGeometry(this.team, this.variant, weaponId);
+    this.mesh.geometry = this.models.near;
+    this.mesh.userData.shadowProxy = this.models.far;
+    this.rig.weaponId = weaponId;
   }
 
   spawn(position, yaw) {
@@ -183,6 +191,7 @@ export class Character {
         pitch: this.pitch,
         stance: this.stance,
         aiming: this.aiming,
+        peek: control.peek,
         reloadPhase: control.reloadPhase
       });
     } else {

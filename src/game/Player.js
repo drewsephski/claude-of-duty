@@ -1,3 +1,4 @@
+import { LEAN_DROP, LEAN_OFFSET } from './Lean.js';
 import * as THREE from 'three';
 import { CharacterController } from '../physics/CharacterController.js';
 import { Spring, Spring3, damp } from '../core/Spring.js';
@@ -31,9 +32,7 @@ const COYOTE_TIME = 0.15;
 
 // Peeking. The eye slides sideways off the body so the player can clear a
 // corner and shoot without walking their whole hitbox into the open.
-const LEAN_OFFSET = 0.46;   // metres the head travels at full lean
 const LEAN_ROLL = 0.21;     // radians of camera roll at full lean
-const LEAN_DROP = 0.07;     // the head dips as it goes over
 const LEAN_MARGIN = 0.22;   // keep the eye this far off whatever it leans into
 const LEAN_PROBE_HEIGHTS = [0.12, -0.02, -0.34];
 

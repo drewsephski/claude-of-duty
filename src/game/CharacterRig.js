@@ -1,7 +1,9 @@
+import { LEAN_DROP, LEAN_OFFSET } from './Lean.js';
 import * as THREE from 'three';
 import { BONE, BONE_COUNT, BONE_LENGTH } from './CharacterGeometry.js';
 import { Footwork } from './Footwork.js';
 import { RD } from '../physics/Ragdoll.js';
+import { pumpStroke, RECEIVER_OFFSET } from '../weapons/WeaponGeometry.js';
 import { damp } from '../core/Spring.js';
 
 /**
@@ -70,6 +72,7 @@ export class CharacterRig {
     this.matrices = [];
     for (let i = 0; i < BONE_COUNT; i++) this.matrices.push(new THREE.Matrix4());
 
+    this.weaponId = null;
     this.root = new THREE.Vector3();
     this.feet = [new Footwork(-1), new Footwork(1)];
     this.groundAt = groundAt;
@@ -91,6 +94,9 @@ export class CharacterRig {
     this.strideScale = 0;
     this.lean = 0;
     this.leanSide = 0;
+    this.peek = 0;
+    this.pumpTime = 1;
+    this.pump = 0;
     this.momentumX = 0;
     this.momentumZ = 0;
     this.bobY = 0;
@@ -113,6 +119,7 @@ export class CharacterRig {
    * @param opts.yaw        facing yaw (radians, 0 = -Z)
    * @param opts.pitch      aim pitch
    * @param opts.stance     'stand' | 'crouch' | 'prone'
+   * @param {number} [opts.peek] signed fraction of a full lean
    * @param opts.aiming     weapon shouldered
    * @param {number} [opts.reloadPhase] fraction of reload, or -1
    */
@@ -154,8 +161,13 @@ export class CharacterRig {
     const pitch = THREE.MathUtils.clamp(fwdSpeed * .028 + drive * .04, -.18, .28);
     const bank = THREE.MathUtils.clamp(-sideSpeed * .021 + cut * .065, -.18, .18);
     this.lean = damp(this.lean, pitch, 13, dt);
+    this.peek = opts.peek ?? 0;
     this.leanSide = damp(this.leanSide, bank, 12, dt);
 
+    if (this.weaponId === 'shotgun') {
+      this.pumpTime += dt;
+      this.pump = pumpStroke(this.pumpTime);
+    }
     this.fireKick = damp(this.fireKick, 0, 19, dt);
     this.hitLean.multiplyScalar(Math.max(0, 1 - dt * 5));
 
@@ -164,7 +176,10 @@ export class CharacterRig {
     this._buildMatrices();
   }
 
-  addRecoil(amount = 1) { this.fireKick = Math.min(1, this.fireKick + amount); }
+  addRecoil(amount = 1) {
+    this.fireKick = Math.min(1.7, this.fireKick + amount);
+    this.pumpTime = 0;
+  }
   addHitReaction(dirX, dirZ, amount) {
     this.hitLean.x += dirX * amount;
     this.hitLean.z += dirZ * amount;
@@ -195,9 +210,10 @@ export class CharacterRig {
     this.scanYaw = damp(this.scanYaw, this.reloadPhase >= 0 ? 0 : relaxed * scan, 12, dt);
     const crouch = 1 - THREE.MathUtils.smoothstep(this.stanceHeight, .55, .86);
     const spinePitch = this.lean + .10 * this.aimBlend + .28 * crouch - breathing * .009;
+    const peek = this.peek;
     const hipY = this.root.y + this.stanceHeight + this.bobY + breathing * 0.004 - this.fireKick * 0.012;
     _pelvis.copy(this.root)
-      .addScaledVector(right, sway + .032 * balance)
+      .addScaledVector(right, sway + .032 * balance + .075 * peek)
       .addScaledVector(fwd, -.137 * crouch)
       .setY(hipY);
     J[RD.PELVIS].copy(_pelvis);
@@ -210,13 +226,14 @@ export class CharacterRig {
     _chest.copy(_pelvis)
       .addScaledVector(up, spineLen * Math.cos(spinePitch))
       .addScaledVector(fwd, spineLen * Math.sin(spinePitch))
-      .addScaledVector(right, spineLen * Math.sin(this.leanSide))
+      .addScaledVector(right, spineLen * Math.sin(this.leanSide) + .175 * peek)
       .addScaledVector(this.hitLean, .14);
     J[RD.CHEST].copy(_chest);
 
     const neckLen = BONE_LENGTH[BONE.CHEST];
     _neck.copy(_chest)
-      .addScaledVector(up, neckLen * 0.94)
+      .addScaledVector(right, .15 * peek)
+      .addScaledVector(up, neckLen * .94 - LEAN_DROP * Math.abs(peek))
       .addScaledVector(fwd, neckLen * (0.20 + this.lean * 0.5));
     J[RD.NECK].copy(_neck);
 
@@ -225,7 +242,7 @@ export class CharacterRig {
     const headLen = BONE_LENGTH[BONE.HEAD];
     const headPitch = this.pitch * .55 + .048 * relaxed * breathing;
     J[RD.HEAD].copy(_neck)
-      .addScaledVector(right, -headLen * this.leanSide * .45)
+      .addScaledVector(right, -headLen * this.leanSide * .45 + (LEAN_OFFSET - .4) * peek)
       .addScaledVector(up, headLen * Math.cos(headPitch))
       .addScaledVector(fwd, -headLen * Math.sin(headPitch) * 0.6 + headLen * 0.10);
 
@@ -233,7 +250,7 @@ export class CharacterRig {
     const shoulderTwist = this.torsoTwist + .034 * balance;
     const hipTwist = -this.torsoTwist * .6 - this.turnLag;
     const roll = (.012 * Math.sin(cycle - .32) * this.strideScale + .026 * this.turnLag)
-      * (1 - .6 * this.aimBlend) - .11 * this.leanSide;
+      * (1 - .6 * this.aimBlend) - .11 * this.leanSide - .17 * peek;
     _offset(J[RD.SHOULDER_L], _chest, right, fwd, up, -SHOULDER_X, .15 - roll, shoulderTwist);
     _offset(J[RD.SHOULDER_R], _chest, right, fwd, up, SHOULDER_X, .15 + roll, shoulderTwist);
     _offset(J[RD.HIP_L], _pelvis, right, fwd, up, -HIP_X, 0.0, hipTwist);
@@ -267,10 +284,11 @@ export class CharacterRig {
     // the supporting shoulder. Settle before the AI can fire or reload.
     const lowReady = (1 - smoothstep(aimed, .35, .76)) * (1 - smoothstep(reload, 0, .45));
     const swing = Math.sin(cycle - .44) * this.strideScale * lowReady;
+    const pistol = this.weaponId === 'pistol';
     const gunLocal = _gunPos.copy(shoulderMid)
       .addScaledVector(right, THREE.MathUtils.lerp(.13, .062, aimed) - .049 * reload + .023 * swing)
       .addScaledVector(up, THREE.MathUtils.lerp(-.14, .032, aimed) + .048 * reload)
-      .addScaledVector(fwd, THREE.MathUtils.lerp(.16, .205, aimed) - this.fireKick * .038);
+      .addScaledVector(fwd, THREE.MathUtils.lerp(.16, pistol ? .39 : .205, aimed) - this.fireKick * .038);
 
     // Weapon orientation: yaw with the body, pitch with the aim, plus a small
     // muzzle rise from recoil.
@@ -286,8 +304,11 @@ export class CharacterRig {
 
     // Hand anchors in weapon space (matching the viewmodel's grip landmarks).
     _handR.copy(gunLocal).addScaledVector(_aimDir, 0.055).addScaledVector(gunUp, -0.085);
-    _handL.copy(gunLocal).addScaledVector(_aimDir, .263 - reach * .118)
-      .addScaledVector(gunUp, -.044 - .082 * reach - .16 * draw)
+    const support = pistol ? -.054 : this.weaponId === 'smg' ? .164 : this.weaponId === 'shotgun' ? .27 : .222;
+    const hold = this.weaponId ? RECEIVER_OFFSET + support : .263;
+    const well = pistol ? .06 : .145;
+    _handL.copy(gunLocal).addScaledVector(_aimDir, THREE.MathUtils.lerp(hold - this.pump, well, reach))
+      .addScaledVector(gunUp, (pistol ? -.074 : -.044) - .082 * reach - .16 * draw)
       .addScaledVector(gunRight, -.024 - .083 * draw);
     this.magTravel = draw;
     J[RD.HAND_R].copy(_handR);
@@ -379,7 +400,9 @@ export class CharacterRig {
     }
     this.matrices[BONE.WEAPON].copy(this._weapon);
     const mag = this.matrices[BONE.MAGAZINE].copy(this._weapon);
-    if (!this.fallen && this.magTravel > 0) {
+    if (!this.fallen && this.weaponId === 'shotgun') {
+      mag.multiply(_slide.makeTranslation(0, 0, this.pump));
+    } else if (!this.fallen && this.magTravel > 0) {
       mag.multiply(_slide.makeTranslation(-.083 * this.magTravel, -.16 * this.magTravel, 0));
     }
   }

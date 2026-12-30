@@ -1,3 +1,4 @@
+import { buildAction, buildMagazine, buildPrimary, RECEIVER_OFFSET } from '../weapons/WeaponGeometry.js';
 import { addModel, finishOperator } from '../assets/FieldModels.js';
 import * as THREE from 'three';
 import { LAYER } from '../world/MaterialLibrary.js';
@@ -48,7 +49,7 @@ class DistantSoldier extends GeometryBuilder {
   }
 }
 
-export function buildSoldier(team = 'A', variant = 0, rng, distant = false) {
+export function buildSoldier(team = 'A', variant = 0, rng, distant = false, weaponId = null) {
   const pal = TEAM_PALETTES[team] || TEAM_PALETTES.A;
   const jitter = (v, amt) => v.map((c) => c * (1 + (rng.next() - 0.5) * amt));
   // Keep the same identification bands across field, dust and olive kit.
@@ -70,7 +71,7 @@ export function buildSoldier(team = 'A', variant = 0, rng, distant = false) {
     b.setBone(BONE.PELVIS);
     addModel(b, 'flask', LAYER.FLASK, [.177, .048, .06], [.08, .21, .08], 0);
     b.setBone(BONE.WEAPON);
-    addModel(b, 'torch', LAYER.TORCH, [.038, .002, -.32], [.033, .033, .119], Math.PI);
+    if (!weaponId) addModel(b, 'torch', LAYER.TORCH, [.038, .002, -.32], [.033, .033, .119], Math.PI);
   }
 
   // Team bands stay rigid against the shoulder guards.
@@ -82,7 +83,19 @@ export function buildSoldier(team = 'A', variant = 0, rng, distant = false) {
 
   // ------------------------------------------------------- carried carbine
   b.setBone(BONE.WEAPON);
-  buildThirdPersonCarbine(b, gun, variant, distant);
+  if (weaponId) {
+    // One online opponent can use the authored receiver and its actual
+    // attachments at both LODs. Keep the entire kit in the same skin draw.
+    b.pushTransform(new THREE.Matrix4().makeTranslation(0, 0, -RECEIVER_OFFSET));
+    buildPrimary(b, weaponId);
+    if (weaponId === 'shotgun') b.setBone(BONE.MAGAZINE);
+    buildAction(b, b, weaponId);
+    if (weaponId !== 'shotgun') {
+      b.setBone(BONE.MAGAZINE);
+      buildMagazine(b, weaponId);
+    }
+    b.popTransform();
+  } else buildThirdPersonCarbine(b, gun, variant, distant);
 
   return finishOperator(b, distant, LAYER.SUIT, suit);
 }

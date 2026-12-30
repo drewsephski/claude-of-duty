@@ -2,7 +2,7 @@ import { MAG_IN, MAG_OUT } from './Arsenal.js';
 import * as THREE from 'three';
 import { GeometryBuilder } from '../world/GeometryBuilder.js';
 import {
-  buildPrimary, MUZZLE_Z, buildHands, buildAction, buildMagazine,
+  buildPrimary, pumpStroke, MUZZLE_Z, buildHands, buildAction, buildMagazine,
   buildGrenadeHand, WEAPON_ANCHORS
 } from './WeaponGeometry.js';
 import { Spring, Spring3, damp } from '../core/Spring.js';
@@ -477,10 +477,8 @@ export class ViewModel {
     this._poseMagazine(weapon.reloadProgress);
     if (this.primary === 'shotgun') {
       // Let recoil settle before unlocking, then drive the fore-end home.
-      const { smoothstep } = THREE.MathUtils;
       this.pumpTime += dt;
-      const stroke = .093 * smoothstep(this.pumpTime, .065, .20)
-        * (1 - smoothstep(this.pumpTime, .235, .38));
+      const stroke = pumpStroke(this.pumpTime);
       this.bolt.position.z = stroke;
       this.supportHand.position.z += stroke;
     }

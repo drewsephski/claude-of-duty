@@ -10,6 +10,7 @@ import { SeededRandom, WORLD_SEED } from '../core/SeededRandom.js';
 
 import { MaterialLibrary } from '../world/MaterialLibrary.js';
 import { MaterialFactory } from '../render/Materials.js';
+import { FootContacts } from '../render/FootContacts.js';
 import { RenderGraph } from '../render/RenderGraph.js';
 import { NEST, POSTS } from '../world/Towers.js';
 import { World } from '../world/World.js';
@@ -233,6 +234,9 @@ export class Game {
       lightUniforms: this.graph.lightUniforms,
       quality: this.quality, audio: this.audio
     });
+
+    this.footContacts = new FootContacts(STREET.rivals);
+    this.world.scene.add(this.footContacts.mesh);
 
     this.player = new Player(this.world, this.input, this.audio);
     this.player.team = 'A';
@@ -760,7 +764,7 @@ export class Game {
     if (this.towers && this.player.alive && this.player.position.y < NEST.y - 2) {
       this.player.applyDamage(999, null, 'fall');
     }
-    this.playerTarget.sync();
+    this.playerTarget.sync(this.online ? this.player.leanBlend : 0);
     this.weapon.update(dt, this.time);
     if (this.online) this.online.update(dt);
     else this.director.update(dt);
@@ -769,6 +773,15 @@ export class Game {
   }
 
   _render(dt, alpha) {
+    // While the modal lobby owns input, retain the blurred scene behind it.
+    // Avoid competing with signaling and the other browser during setup.
+    const lobby = this.state === 'menu' && this.friends?.panel.open;
+    if (lobby && this._lobbyPainted && !this._resizePending && !this._captureRequest) {
+      this.input.endFrame();
+      this._steppedThisFrame = false;
+      return;
+    }
+    this._lobbyPainted = lobby;
     if (this._resizePending) this._applyResize();
     const t0 = performance.now();
 
@@ -778,6 +791,7 @@ export class Game {
       if (this.state === 'playing' && this.player.alive) this.player.look(look.x, look.y);
       this.player.updateView(dt, alpha, this.time);
       this.player.applyToCamera(this.camera);
+      if (this.state === 'playing') this.online?.sendPose();
       this._applyAdsZoom(this.player.adsBlend, dt);
       this.vmCamera.position.copy(this.camera.position);
       this.vmCamera.quaternion.copy(this.camera.quaternion);
@@ -811,6 +825,7 @@ export class Game {
       if (this.state === 'playing' && !this.online?.remotePaused) character.interpolatePose(alpha);
       character.selectDetail(this.camera);
     }
+    this.footContacts.update(this.director.characters);
     this.graph.render(
       this.camera, this.vmCamera,
       {
@@ -1172,6 +1187,7 @@ export class Game {
     this.loop?.stop();
     this.director.dispose();
     disposeSharedCharacterGeometry();
+    this.footContacts.dispose();
     this.combat.dispose();
     this.viewModel.dispose();
     this.world.dispose();

@@ -1,26 +1,41 @@
 import * as THREE from 'three';
 
-const SIZE = 33;
+const SIZE = 48;
+
+// AgX sigmoid on the normalized logarithmic axis. The input rotation and
+// exposure stay in the shader. The rest is independent of frame and camera.
+function sigmoid(x) {
+  return (((((15.5 * x - 40.14) * x + 31.96) * x - 6.868) * x + .4298) * x + .1191) * x - .00232;
+}
+
+const saturate = n => Math.max(0, Math.min(n, 1));
 
 /**
- * Procedural 33x33x33 grading LUT built at startup.
+ * Combined tone-mapping and grading LUT built at startup.
  * The look is a restrained warm-neutral daylight grade: a slight cool lift in
  * the shadows, warm highlights, gentle S-curve contrast and a small hue
  * rotation that keeps sunlit plaster from going pink.
  */
 export function createGradingLUT() {
   const data = new Uint8Array(SIZE * SIZE * SIZE * 4);
+  const curve = Array.from({ length: SIZE }, (_, i) => sigmoid(i / (SIZE - 1)));
+  const lift = [0.006, 0.008, 0.016];
+  const gain = [0.993, 1.006, 1.013];
   let p = 0;
   for (let b = 0; b < SIZE; b++) {
     for (let g = 0; g < SIZE; g++) {
       for (let r = 0; r < SIZE; r++) {
-        let cr = r / (SIZE - 1);
-        let cg = g / (SIZE - 1);
-        let cb = b / (SIZE - 1);
+        // Inverse AgX rotation followed by the original saturation recovery.
+        const x = curve[r], y = curve[g], z = curve[b];
+        let cr = 1.196879 * x - .0528968 * y - .0529716 * z;
+        let cg = -.098021 * x + 1.1519107 * y - .0980434 * z;
+        let cb = -.0990297 * x - .0989636 * y + 1.150892 * z;
+        const grey = .2126 * cr + .7152 * cg + .0722 * cb;
+        cr = saturate(grey + 1.06 * (cr - grey));
+        cg = saturate(grey + 1.06 * (cg - grey));
+        cb = saturate(grey + 1.06 * (cb - grey));
 
         // lift / gamma / gain
-        const lift = [0.006, 0.008, 0.016];
-        const gain = [0.993, 1.006, 1.013];
         cr = (cr + lift[0] * (1 - cr)) * gain[0];
         cg = (cg + lift[1] * (1 - cg)) * gain[1];
         cb = (cb + lift[2] * (1 - cb)) * gain[2];

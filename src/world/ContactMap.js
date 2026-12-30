@@ -57,12 +57,53 @@ export function bakeContacts(batches, bounds, coverPoints) {
     }
   }
   bounds.set(width / density, height / density);
-  const map = new THREE.DataTexture(pixels, width, height, THREE.RedFormat);
+  const surface = streetSurface(pixels, width, height, density);
+  const map = new THREE.DataTexture(surface, width, height, THREE.RGBAFormat);
   map.magFilter = THREE.LinearFilter;
   map.minFilter = THREE.LinearMipmapLinearFilter;
   map.generateMipmaps = true;
   map.needsUpdate = true;
   return map;
+}
+
+// Pack low-frequency weathering into the contact lookup. Each texel
+// covers 12.5 cm. Keep the finer grit in the scanned material itself.
+function streetSurface(contacts, width, height, density) {
+  const rgba = new Uint8Array(width * height * 4);
+  const { smoothstep, lerp } = THREE.MathUtils;
+  const hash = (x, z) => {
+    let h = Math.imul(x, 1597334677) ^ Math.imul(z, 3812015801);
+    h = Math.imul(h ^ (h >>> 16), 2246822507);
+    return ((h ^ (h >>> 13)) >>> 0) / 4294967296;
+  };
+  function noise(x, z) {
+    const i = Math.floor(x), j = Math.floor(z);
+    const u = smoothstep(x - i, 0, 1), v = smoothstep(z - j, 0, 1);
+    return lerp(lerp(hash(i, j), hash(i + 1, j), u),
+      lerp(hash(i, j + 1), hash(i + 1, j + 1), u), v);
+  }
+  for (let row = 0; row < height; row++) {
+    const z = (row + .5 - height / 2) / density;
+    const bend = Math.sin(z * .14) * .32;
+    for (let col = 0; col < width; col++) {
+      const x = (col + .5 - width / 2) / density;
+      const i = row * width + col;
+      const broad = noise(x * .082, z * .082);
+      const fine = noise(x * .51 + 31, z * .51 + 31);
+      rgba[4 * i] = contacts[i];
+      rgba[4 * i + 1] = broad * 255;
+      rgba[4 * i + 2] = fine * 255;
+      rgba[4 * i + 3] = 128;
+      if (Math.abs(x) > 6) continue;
+      const lane = Math.abs(x + bend + (broad - .5) * 1.5);
+      const rut = Math.abs(Math.abs(lane - 3.1) - .84);
+      const shoulder = smoothstep(rut, .09, .26) * (1 - smoothstep(rut, .26, .53));
+      const tread = 1 - smoothstep(rut + (fine - .5) * .09, .06, .26);
+      // Neutral at 128, compacted tracks below, displaced dust above.
+      rgba[4 * i + 3] = 128 + 92 * shoulder - 124 * tread;
+    }
+  }
+  return rgba;
 }
 
 // A half-metre roof and facade lookup for reflections. Store linear colour

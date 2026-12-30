@@ -465,10 +465,10 @@ uniform vec2 uTexelSize;
 in vec2 vUv;
 layout(location = 0) out vec4 outColor;
 void main(){
-  vec4 c = texture(uSource, vUv + vec2(-0.5,-0.5)*uTexelSize);
-  c += texture(uSource, vUv + vec2( 0.5,-0.5)*uTexelSize);
-  c += texture(uSource, vUv + vec2(-0.5, 0.5)*uTexelSize);
-  c += texture(uSource, vUv + vec2( 0.5, 0.5)*uTexelSize);
+  vec4 c = texture(uSource, vUv + vec2(-1.0,-1.0)*uTexelSize);
+  c += texture(uSource, vUv + vec2( 1.0,-1.0)*uTexelSize);
+  c += texture(uSource, vUv + vec2(-1.0, 1.0)*uTexelSize);
+  c += texture(uSource, vUv + vec2( 1.0, 1.0)*uTexelSize);
   outColor = c * 0.25;
 }
 `;
@@ -534,38 +534,12 @@ uniform float uLensDirt;
 in vec2 vUv;
 layout(location = 0) out vec4 outColor;
 
-// AgX — Troy Sobotka's curve, log-encoded rotation + sigmoid + inverse rotation.
+// AgX input rotation. ColorGrade bakes the sigmoid and inverse into the LUT.
 const mat3 AGX_IN = mat3(
   0.8424790, 0.0784336, 0.0792237,
   0.0423282, 0.8784686, 0.0791661,
   0.0423756, 0.0784336, 0.8791430
 );
-const mat3 AGX_OUT = mat3(
-   1.1968790, -0.0980210, -0.0990297,
-  -0.0528968,  1.1519107, -0.0989636,
-  -0.0529716, -0.0980434,  1.1508920
-);
-
-vec3 agxDefaultContrast(vec3 x){
-  vec3 x2 = x*x;
-  vec3 x4 = x2*x2;
-  return + 15.5*x4*x2 - 40.14*x4*x + 31.96*x4 - 6.868*x2*x + 0.4298*x2 + 0.1191*x - 0.00232;
-}
-
-vec3 agx(vec3 col){
-  const float minEv = -12.47393;
-  const float maxEv = 4.026069;
-  col = AGX_IN * col;
-  col = clamp(log2(max(col, 1e-10)), minEv, maxEv);
-  col = (col - minEv) / (maxEv - minEv);
-  col = agxDefaultContrast(col);
-  // slight look: lift saturation back after the sigmoid flattens it
-  col = AGX_OUT * col;
-  float l = luma(col);
-  col = mix(vec3(l), col, 1.06);
-  return clamp(col, 0.0, 1.0);
-}
-
 void main(){
   vec2 uv = vUv;
   vec2 centered = uv - 0.5;
@@ -613,12 +587,9 @@ void main(){
   float dirt = uEdgeFilter ? 1. : 0.55 + 0.45 * fbm(uv * vec2(7.0, 4.0), 3, 0.6);
   hdr = hdr * exposure + bloom * uBloomStrength * mix(1.0, dirt, uLensDirt);
 
-  vec3 col = agx(hdr);
-
-  // 33^3 procedural grading LUT
-  float scale = (uLutSize - 1.0) / uLutSize;
-  float offset = 1.0 / (2.0 * uLutSize);
-  col = texture(uLut, clamp(col, 0.0, 1.0) * scale + offset).rgb;
+  vec3 logColor = log2(max(AGX_IN * hdr, vec3(1e-10)));
+  vec3 coord = clamp((logColor + 12.47393) / 16.5, 0., 1.);
+  vec3 col = texture(uLut, (coord * (uLutSize - 1.) + .5) / uLutSize).rgb;
 
   // critical health: desaturate + redden the periphery, keep the centre readable
   if(uCriticalHealth > 0.001){

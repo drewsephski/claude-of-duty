@@ -291,9 +291,13 @@ export class HUD {
   announce(big, small = '') {
     this.dom.announceBig.textContent = big;
     this.dom.announceSmall.textContent = small;
-    this.dom.announce.classList.remove('show');
-    void this.dom.announce.offsetWidth;
-    this.dom.announce.classList.add('show');
+    this.announcement?.cancel();
+    this.announcement = this.dom.announce.animate([
+      { opacity: 0, transform: 'translate(-50%, 8px)' },
+      { opacity: 1, transform: 'translateX(-50%)', offset: .14 },
+      { opacity: 1, offset: .8 },
+      { opacity: 0 }
+    ], { duration: 2600, easing: 'ease-out' });
   }
 
   /** Directional damage arrow, angle relative to the player's facing. */
@@ -402,7 +406,7 @@ export class HUD {
 
   clear() {
     this.radar.reset();
-    this.dom.announce.classList.remove('show');
+    this.announcement?.cancel();
     this.hitPulse?.cancel();
     this.markers.clear();
     this.setScope(false);

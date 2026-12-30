@@ -1,3 +1,4 @@
+import { SeededRandom } from '../core/SeededRandom.js';
 import { addModel } from '../assets/FieldModels.js';
 import * as THREE from 'three';
 import { LAYER } from './MaterialLibrary.js';
@@ -43,6 +44,32 @@ export function sandbagWall(b, x, y, z, rotY, rng, length = 2.2, rows = 3) {
   return { x, z, height, cover: 'low' };
 }
 
+// The stall mesh has three recessed shelves and a front counter.
+// Use an independent seed so changing the display never moves cover.
+function stockStall(b, x, y, z, yaw, w, h, d) {
+  const stock = new SeededRandom(Math.round(x * 413 + z * 107));
+  const cos = Math.cos(yaw), sin = Math.sin(yaw);
+  function place(lx, shelf, lz, size, tint, flask = false) {
+    const centre = [x - lx * cos - lz * sin, y + shelf * h + size[1] / 2, z + lx * sin - lz * cos];
+    addModel(b, flask ? 'flask' : 'crate', flask ? LAYER.FLASK : LAYER.CRATE,
+      centre, size, yaw + Math.PI + stock.range(-.05, .05), tint);
+  }
+  for (const shelf of [.382, .514]) {
+    const offset = stock.range(-.11, .11);
+    for (let i = -1; i <= 1; i++) {
+      if (stock.bool(.24)) continue;
+      const lx = w * (.16 * i + offset);
+      const bottles = stock.bool(.55);
+      if (bottles) {
+        for (const dx of [-.065, .065]) {
+          place(lx + dx, shelf, -.29 * d, [.086, .19, .079], stock.pick(FABRIC_TINTS), true);
+        }
+      } else place(lx, shelf, -.29 * d, [.30, .16, .16], stock.pick(WOOD_TINTS));
+    }
+  }
+  place(stock.sign() * .22 * w, .364, .39 * d, [.48, .21, .29], stock.pick(WOOD_TINTS));
+}
+
 /** Alternate enclosed booths and open pottery tables under wind-driven canvas. */
 export function marketStall(b, cloth, x, y, z, rotY, rng, w = 2.6, d = 1.8) {
   const cos = Math.cos(rotY), sin = Math.sin(rotY);
@@ -51,6 +78,7 @@ export function marketStall(b, cloth, x, y, z, rotY, rng, w = 2.6, d = 1.8) {
   if (rng.bool(.47)) {
     const tint = rng.pick(FABRIC_TINTS);
     addModel(b, 'stall', LAYER.STALL, [x, y + postH / 2, z], [w, postH, d], rotY + Math.PI, tint);
+    stockStall(b, x, y, z, rotY, w, postH, d);
     b.addCollisionBox(x, y + .46, z, w * .91, .92, d * .76, SURFACE.WOOD, rotY);
     const back = .39 * d;
     b.addCollisionBox(x + sin * back, y + postH / 2, z + cos * back, w * .9, postH, .09, SURFACE.WOOD, rotY);

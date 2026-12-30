@@ -298,6 +298,14 @@ function buildReflex(b, metal) {
 
 // All variants share the grip and sight axis so the same shoulder rig, hand
 // poses and collimated dot work with very different receiver lengths.
+// Distance from the third-person weapon bone to the receiver origin.
+export const RECEIVER_OFFSET = .157;
+
+export function pumpStroke(seconds) {
+  const { smoothstep } = THREE.MathUtils;
+  return .093 * smoothstep(seconds, .065, .20) * (1 - smoothstep(seconds, .235, .38));
+}
+
 export const MUZZLE_Z = { carbine: WEAPON_ANCHORS.muzzle.z, sniper: -0.77, smg: -0.305, pistol: -0.112, shotgun: -0.61 };
 
 export function buildPrimary(b, id) {

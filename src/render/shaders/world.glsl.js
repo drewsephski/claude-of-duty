@@ -556,10 +556,18 @@ void main(){
 
   // meso-scale world-space break-up so tiling never reads as a grid
   float macro = .5, macro2 = .5;
+#ifdef STREET_CONTACTS
+  vec4 street = texture(uContactMap, vWorldPos.xz / uContactExtent + .5);
+  if (layer < 20.) {
+    macro = street.g;
+    macro2 = street.b;
+  }
+#else
   if (uViewmodelLight == 0. && (!uForward || layer < 20.)) {
     macro = vnoise(vWorldPos.xz * .082 + vWorldPos.y * .035);
     macro2 = vnoise(vWorldPos.xz * .51 + 31.);
   }
+#endif
 
   vec3 albedo = alb.rgb * vTint;
   albedo *= 0.86 + macro * 0.28;
@@ -585,8 +593,7 @@ void main(){
   }
   if (vWorldPos.y < .35 && up > .78) {
     vec2 p = vWorldPos.xz;
-    float contact = texture(uContactMap, p / uContactExtent + .5).r;
-    albedo *= 1. - contact * .68;
+    albedo *= 1. - street.r * .68;
     // Stagger the sidewalk slabs. Fade fine joints before they alias.
     if (abs(p.x) > 7.45 && abs(p.x) < 10.25 && layer == 2.) {
       vec2 grid = vec2((abs(p.x) - 7.45) / .92, p.y / 1.32);
@@ -599,16 +606,19 @@ void main(){
   }
   #endif
 
-  // Scuffed tire paths and remnants of road paint along the central avenue.
+  // Loose sand collects beside polished wheel paths. Modulate the
+  // worn centre stripe by scanned aggregate so the breaks follow the road.
   if (abs(vWorldPos.x) < 7.2 && abs(vWorldPos.y) < .22 && up > .95 && (layer == 9. || layer == 10.)) {
-    vec2 road = vWorldPos.xz;
-    float grit = vnoise(road * 18.);
-    float lane = abs(road.x + sin(road.y*.14)*.32 + (macro-.5)*1.5);
-    float tire = abs(abs(lane-3.1)-.84);
-    float tracks = 1.-smoothstep(.085,.32,tire + (grit-.5)*.12);
+    float grit = clamp(.50 + nrm.g - nrm.r + .55 * (orm.g - .68), 0., 1.);
     float broken = smoothstep(.35,.63,macro2*.72 + grit*.28);
-    albedo *= .81 - tracks * (.1 + .31 * broken);
-    float stripe = 1.-smoothstep(.047,.069,abs(abs(road.x)-.125));
+#ifdef STREET_CONTACTS
+    float track = (street.a - 128./255.) * 2.;
+    float compacted = max(-track, 0.);
+    albedo *= 1. - compacted * (.14 + .32 * broken);
+    albedo = mix(albedo, vec3(.29,.207,.111), max(track, 0.) * (.29 + grit * .28));
+    orm.g *= 1. - compacted * .22;
+#endif
+    float stripe = 1. - smoothstep(.043, .07, abs(abs(vWorldPos.x) - .125));
     albedo = mix(albedo,vec3(.72,.49,.18), stripe * broken * .8 * (1. - sand));
   }
 
@@ -629,6 +639,18 @@ void main(){
   // good enough proxy for ground contact without sampling the terrain.
   float splash = (1.0 - smoothstep(0.0, 0.85, vWorldPos.y)) * vertical;
   splash *= 0.55 + macro2 * 0.7;
+#ifdef STREET_CONTACTS
+  if ((layer <= 5. || layer == 18.) && vertical > .3) {
+    // Streaking from roof runoff follows the facade. Reuse the weathered
+    // steel scan for long, non-repeating stains and patches of bare lime.
+    float along = abs(vNormal.z) > .5 ? vWorldPos.x : vWorldPos.z;
+    vec2 runoff = vec2(along * .52, vWorldPos.y * .058 + macro);
+    float deposit = texture(uOrmArray, vec3(runoff, 7.)).g;
+    float streak = smoothstep(.51, .82, deposit) * (.19 + .24 * macro2);
+    albedo *= 1. - streak * vec3(.82,.93,1.);
+    splash *= .64 + deposit;
+  }
+#endif
   albedo = mix(albedo, vec3(0.118, 0.094, 0.070), clamp(splash * 0.45, 0.0, 0.55));
 
   // The wall scans already contain streaks, exposed aggregate and chips.

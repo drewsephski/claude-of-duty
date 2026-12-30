@@ -321,13 +321,14 @@ export class RenderGraph {
 
     this.lumTargets = [];
     let lw = economical ? 32 : 128;
-    while (lw >= 1) {
+    // A bilinear sample averages a 2x2 block. Four of these reduce
+    // 4x4 in one pass. The exposure shader averages the final 2x2 at UV .5.
+    while (lw >= 2) {
       this.lumTargets.push(new THREE.WebGLRenderTarget(lw, lw, {
         type: THREE.HalfFloatType, format: THREE.RGBAFormat,
         minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false
       }));
-      if (lw === 1) break;
-      lw = Math.max(1, lw >> 1);
+      lw >>= 2;
     }
     const expOpts = {
       type: THREE.HalfFloatType, format: THREE.RGBAFormat,

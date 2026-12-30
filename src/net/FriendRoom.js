@@ -2,7 +2,7 @@ import { Peer } from 'peerjs';
 
 // The invite is a random peer ID in the fragment. The page host receives
 // neither the ID nor any of the game data. Only open signaling on request.
-const PROTOCOL = 'bazaar-1';
+const PROTOCOL = 'bazaar-2';
 export class FriendRoom {
   constructor(invite, status, lost) {
     this.host = !invite;
@@ -13,7 +13,7 @@ export class FriendRoom {
     this.remoteReady = 0;
     this.lastSeen = performance.now();
     const code = Array.from(crypto.getRandomValues(new Uint8Array(8)), n => n.toString(16).padStart(2, '0')).join('');
-    this.peer = this.host ? new Peer('bazaar-' + code) : new Peer();
+    this.peer = new Peer((this.host ? 'bazaar-' : 'guest-') + code);
     this.peer.on('open', id => {
       if (this.closed || this.connection) return;
       if (this.host) status('invite', id);
@@ -21,7 +21,13 @@ export class FriendRoom {
     });
     this.peer.on('connection', connection => {
       if (!this.host || this.connection || connection.metadata !== PROTOCOL) {
-        connection.on('open', () => { connection.send({ type: 'busy' }); connection.close({ flush: true }); });
+        const reply = this.host && !this.connection && connection.metadata !== PROTOCOL
+          ? { type: 'hello', version: PROTOCOL }
+          : { type: 'busy' };
+        connection.on('open', () => {
+          connection.send(reply);
+          connection.close({ flush: true });
+        });
         return;
       }
       this.attach(connection);
@@ -46,13 +52,19 @@ export class FriendRoom {
     this.connection = connection;
     this.lastSeen = performance.now();
     this.status('connecting');
-    connection.on('open', () => this.send({ type: 'hello', version: PROTOCOL }));
+    connection.on('open', () => {
+      // PeerJS owns the ordered channel. Negotiate a second SCTP stream
+      // on that same connection so loss of a pose cannot delay a shot.
+      this.openMotionChannel(connection.peerConnection);
+      this.send({ type: 'hello', version: PROTOCOL, motion: !!this.motion });
+    });
     connection.on('data', data => {
       if (this.closed || !data || typeof data.type !== 'string') return;
       this.lastSeen = performance.now();
       if (data.type === 'busy') return this.fail('This duel already has two players.');
       if (data.type === 'hello' && !this.connected) {
         if (data.version !== PROTOCOL) return this.fail('Game versions differ. Both players should reload.');
+        this.remoteMotion = data.motion === true;
         this.connected = true;
         this.status('connected');
         return;
@@ -65,6 +77,7 @@ export class FriendRoom {
       }
       if (data.type === 'leave') return this.fail('Your friend left the room.');
       if (data.type === 'ready' && (data.round === this.round || data.round === this.round + 1)) {
+        this.remoteGun = data.gun;
         this.remoteReady = data.round;
         if (data.round > this.round) this.status('ready');
         return;
@@ -73,6 +86,36 @@ export class FriendRoom {
     });
     connection.on('close', () => this.fail('Your friend disconnected.'));
     connection.on('error', () => this.fail('Connection to your friend was lost.'));
+  }
+
+  openMotionChannel(pc) {
+    try {
+      const channel = pc.createDataChannel('movement', {
+        negotiated: true, id: 8, ordered: false, maxRetransmits: 0
+      });
+      this.motion = channel;
+      channel.onmessage = event => {
+        if (this.closed || !this.connected || typeof event.data !== 'string' || event.data.length > 1024) return;
+        let data;
+        try { data = JSON.parse(event.data); } catch { return; }
+        if (data?.type === 'pose' && data.round === this.round) this.receive?.(data);
+      };
+      channel.onerror = () => channel.close();
+    } catch {
+      // Some browsers only allow the original channel. Use the reliable
+      // transport there, still dropping stale updates under backpressure.
+      this.motion = null;
+    }
+  }
+
+  sendPose(data) {
+    if (!this.connected || this.closed) return;
+    const channel = this.motion;
+    if (this.remoteMotion && channel?.readyState === 'open') {
+      if (channel.bufferedAmount < 1024) channel.send(JSON.stringify({ ...data, round: this.round }));
+    } else if (this.connection.dataChannel.bufferedAmount < 1024) {
+      this.send(data);
+    }
   }
 
   send(data) {
@@ -90,6 +133,7 @@ export class FriendRoom {
     this.send({ type: 'leave' });
     this.closed = true;
     clearInterval(this.timer);
+    this.motion?.close();
     this.peer.destroy();
   }
 }

@@ -1,3 +1,4 @@
+import { LEAN_DROP, LEAN_OFFSET } from './Lean.js';
 import * as THREE from 'three';
 
 /**
@@ -28,7 +29,7 @@ export class PlayerTarget {
   get health() { return this.player.health; }
 
   /** Rebuild the capsules from the controller each fixed step. */
-  sync() {
+  sync(peek = 0) {
     const p = this.player.controller.position;
     const h = this.player.controller.height;
     this.position.copy(p);
@@ -42,6 +43,17 @@ export class PlayerTarget {
     const torso = this.hitboxes[1];
     torso.a.set(p.x, p.y + h * 0.46, p.z);
     torso.b.set(p.x, p.y + h - 0.24, p.z);
+
+    // Match the exposed head and shoulder of the remote rig during a
+    // corner peek. Keep the hips and feet behind the original cover.
+    if (peek) {
+      const dx = Math.cos(this.player.yaw) * LEAN_OFFSET * peek;
+      const dz = -Math.sin(this.player.yaw) * LEAN_OFFSET * peek;
+      const drop = LEAN_DROP * Math.abs(peek);
+      head.a.set(p.x + dx, head.a.y - drop, p.z + dz);
+      head.b.set(p.x + dx, head.b.y - drop, p.z + dz);
+      torso.b.set(p.x + dx * .84, torso.b.y - drop, p.z + dz * .84);
+    }
 
     const legs = this.hitboxes[2];
     legs.a.set(p.x, p.y + 0.22, p.z);

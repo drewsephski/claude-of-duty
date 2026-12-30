@@ -27,6 +27,15 @@ Friend duels use daylight, a five-minute clock and a seven-kill limit. No bots
 join the arena. The host resolves hits, damage, respawns and the result.
 The number under the radar shows round-trip latency in milliseconds.
 
+Both players need the same game version. The game sends up to 40 movement
+updates per second over a separate unordered WebRTC channel when available.
+The receiver interpolates between timestamped poses, adjusts the delay to
+packet jitter and holds the last position if updates stop. Shots, damage
+and scores stay on the reliable channel. For a guest's shot, the host
+checks its own hitboxes at the time the guest saw, limited to the current
+life and at most 200 ms of history. Each player's chosen weapon, leaning,
+reloads and footsteps are visible or audible to the other player.
+
 Only use this mode with people you trust. Anyone with an invitation can
 try to join. PeerJS handles signaling for WebRTC, and a direct connection
 can expose your IP address to the other player. Online matches need internet
@@ -150,7 +159,11 @@ At 1024-pixel shadow resolution, building hulls cast shadows while props,
 characters and leaf cutouts retain their silhouettes in the nearest cascade.
 At map load, a skyline integral estimates how much diffuse sky reaches each
 street vertex. Weapon textures receive their finish before mip generation.
-Neither effect adds a render pass during play.
+The street contact map also stores weathering and wheel tracks. One
+instanced draw adds soft shadows under boots using the existing foot
+placement probes. A 48³ lookup table combines the AgX contrast curve,
+inverse colour transform and final grade. The exposure meter reduces
+the image from 32×32 to 8×8 to 2×2 before the final filtered sample.
 
 Level 4 uses the full WebGL2 pipeline.
 

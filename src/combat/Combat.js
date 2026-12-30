@@ -125,7 +125,7 @@ export class Combat {
     let hitSomething = false;
 
     for (let bounce = 0; bounce <= MAX_BOUNCES; bounce++) {
-      const charHit = this.previewOnly ? null : this._raycastCharacters(origin, dir, maxRange - travelled, shot.owner);
+      const charHit = this.previewOnly ? null : this._raycastCharacters(origin, dir, maxRange - travelled, shot.owner, shot.history);
       const worldHit = this.bvh.raycast(origin, dir, maxRange - travelled, this.hit);
 
       const charT = charHit ? charHit.t : Infinity;
@@ -285,22 +285,23 @@ export class Combat {
     };
   }
 
-  _raycastCharacters(origin, dir, maxDist, exclude) {
+  _raycastCharacters(origin, dir, maxDist, exclude, history) {
     let best = null;
     for (const c of this.characters) {
       if (!c.alive || c === exclude || c.spawnProtected || c.hitboxes === undefined) continue;
+      const pose = history && c.isLocal ? history : c;
       if (c.boundsRadius !== undefined) {
         // Quick reject against the bounding sphere before touching the parts.
         // Against `boundsCenter`, not `position`: the latter is the root, on
         // the ground, and a sphere centred there does not contain the chest or
         // the head of a standing body.
-        _to.subVectors(c.boundsCenter ?? c.position, origin);
+        _to.subVectors(pose.boundsCenter ?? pose.position, origin);
         const proj = _to.dot(dir);
         if (proj < -c.boundsRadius || proj > maxDist + c.boundsRadius) continue;
         const perp2 = _to.lengthSq() - proj * proj;
         if (perp2 > c.boundsRadius * c.boundsRadius) continue;
       }
-      for (const hb of c.hitboxes) {
+      for (const hb of pose.hitboxes) {
         const t = rayCapsule(origin, dir, hb.a, hb.b, hb.radius, maxDist);
         if (t !== null && (!best || t < best.t)) {
           best = { t, zone: hb.zone, character: c, part: hb.name };
