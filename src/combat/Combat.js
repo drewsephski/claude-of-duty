@@ -16,6 +16,8 @@ import { RD } from '../physics/Ragdoll.js';
  * angles; each surface answers with its own dust, spall and sound.
  */
 
+// The casing mesh runs along local X. Reuse its instance buffer for hulls.
+const HULL_SCALE = new THREE.Vector3(1.45, 1.95, 1.95);
 const MAX_BOUNCES = 3;
 const MAX_DECALS = 384;
 /** How close a round has to pass a chest before it counts as suppressing. */
@@ -594,10 +596,11 @@ export class Combat {
     });
   }
 
-  ejectCasing(position, direction, carrierVelocity) {
+  ejectCasing(position, direction, carrierVelocity, shotgun = false) {
     const body = this.rigid.spawnOrRecycle();
     if (!body) return;
-    body.setBox(0.0055, 0.0055, 0.023, 0.012);
+    if (shotgun) body.setBox(.035, .011, .011, .009);
+    else body.setBox(.023, .0055, .0055, .012);
     body.position.copy(position);
     body.quaternion.setFromEuler(_euler.set(this.rng.next() * 6.28, this.rng.next() * 6.28, this.rng.next() * 6.28));
     body.velocity.copy(direction).multiplyScalar(2.9 + this.rng.next() * 1.5);
@@ -612,9 +615,9 @@ export class Combat {
     body.friction = 0.42;
     body.maxLifetime = 9;
     body.surface = SURFACE.METAL;
-    const slot = this.casings.acquire([0.72, 0.55, 0.22]);
+    const slot = this.casings.acquire(shotgun ? [.68, .085, .033] : [.72, .55, .22]);
     if (slot < 0) { this.rigid.remove(body); return; }
-    body.userData = { batch: this.casings, slot, kind: 'casing' };
+    body.userData = { batch: this.casings, slot, kind: 'casing', scale: shotgun ? HULL_SCALE : null };
     body.onContact = (impulse) => {
       if (impulse > 0.006) this.audio?.playCasingBounce(body.position, Math.min(1, impulse * 60));
     };
@@ -807,7 +810,7 @@ export class Combat {
         list.splice(i, 1);
         continue;
       }
-      batch.setTransform(b.userData.slot, b.position, b.quaternion);
+      batch.setTransform(b.userData.slot, b.position, b.quaternion, b.userData.scale);
     }
     batch.flush();
   }

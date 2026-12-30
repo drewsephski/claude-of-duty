@@ -2,7 +2,7 @@ import { MAG_IN, MAG_OUT } from './Arsenal.js';
 import * as THREE from 'three';
 import { GeometryBuilder } from '../world/GeometryBuilder.js';
 import {
-  buildPrimary, MUZZLE_Z, buildHands, buildBoltCarrier, buildChargingHandle, buildMagazine,
+  buildPrimary, MUZZLE_Z, buildHands, buildAction, buildMagazine,
   buildGrenadeHand, WEAPON_ANCHORS
 } from './WeaponGeometry.js';
 import { Spring, Spring3, damp } from '../core/Spring.js';
@@ -25,7 +25,6 @@ import { RETICLE_FRAG, RETICLE_VERT, GLASS_FRAG } from '../render/shaders/optic.
  * forward until the whole silhouette clears the near plane.
  */
 const VM_SCALE = 0.86;
-const TAU = Math.PI * 2;
 const STOCK_BACK = 0.375 * VM_SCALE;   // buttplate, behind the receiver origin
 const SIGHT_UP = WEAPON_ANCHORS.sightAxisOffsetY * VM_SCALE;
 
@@ -84,19 +83,9 @@ export class ViewModel {
     this.magazine = part('vm-mag');
 
     // ---- moving parts
-    const chGeo = new GeometryBuilder(null, 'vm-ch');
-    buildChargingHandle(chGeo);
-    this.chargingHandle = new THREE.Mesh(chGeo.build(), vmMaterial('vm-ch'));
-    this.chargingHandle.position.copy(WEAPON_ANCHORS.chargingHandle);
-    this.chargingHandle.frustumCulled = false;
+    this.chargingHandle = part('vm-ch');
+    this.bolt = part('vm-bolt');
 
-    const bcGeo = new GeometryBuilder(null, 'vm-bolt');
-    buildBoltCarrier(bcGeo);
-    this.bolt = new THREE.Mesh(bcGeo.build(), vmMaterial('vm-bolt'));
-    this.bolt.position.copy(WEAPON_ANCHORS.boltCarrier);
-    this.bolt.frustumCulled = false;
-
-    // ---- grenade in the off hand, its own group so it can swing independently
     const grenGeo = new GeometryBuilder(null, 'vm-grenade');
     buildGrenadeHand(grenGeo);
     this.grenadeMesh = new THREE.Mesh(grenGeo.build(), vmMaterial('vm-grenade'));
@@ -131,7 +120,6 @@ export class ViewModel {
     this.lowerBlend = 0;
     this.sprintBlend = 0;
     this.grenadeBlend = 0;
-    this.bobPhase = 0;
     this.time = 0;
 
     this.action = null;        // { name, t, duration, steps }
@@ -155,11 +143,18 @@ export class ViewModel {
     const mag = new GeometryBuilder(null, 'vm-mag');
     buildHands(body, id, hand);
     buildMagazine(mag, id);
-    for (const [mesh, builder] of [[this.bodyMesh, body], [this.supportHand, hand], [this.magazine, mag]]) {
+    const bolt = new GeometryBuilder(null, 'vm-bolt');
+    const charger = new GeometryBuilder(null, 'vm-ch');
+    buildAction(bolt, charger, id);
+    this.pumpTime = 1;
+    for (const [mesh, builder] of [
+      [this.bodyMesh, body], [this.supportHand, hand], [this.magazine, mag],
+      [this.chargingHandle, charger], [this.bolt, bolt]
+    ]) {
+      mesh.visible = !builder.isEmpty();
       mesh.geometry.dispose();
       mesh.geometry = builder.build();
     }
-    this.chargingHandle.visible = this.bolt.visible = id === 'carbine';
     this.opticGroup.visible = id !== 'sniper';
     this._historyValid = false;
   }
@@ -235,6 +230,7 @@ export class ViewModel {
     const adsScale = 1 - this.adsBlend * 0.42;
     this.recoilPos.nudge(lateral * adsScale, back * 0.30 * adsScale, back * 18.0 * adsScale);
     this.recoilRot.nudge(-rise * 16.0 * adsScale, yaw * 10.0 * adsScale, roll * 12.0 * adsScale);
+    if (this.primary === 'shotgun') this.pumpTime = 0;
     this.boltSpring.value = 1;
     this.boltSpring.velocity = 0;
   }
@@ -308,6 +304,13 @@ export class ViewModel {
     const lower = 0.25 * smoothstep(t, 0.22, 0.36) * (1 - smoothstep(t, 0.40, MAG_IN));
     this.supportHand.position.set(-0.02 * reach - lower * 0.18,
       -0.08 * reach - lower, travel * reach + (pistol ? 0.29 * lower : 0));
+    if (this.primary === 'shotgun') {
+      // The shell is only visible between the hand returning and insertion.
+      const insert = smoothstep(t, .40, MAG_IN);
+      this.magazine.visible = t >= .40 && t < MAG_IN;
+      this.magazine.position.set(-.007, -.036 - lower, .065 - .055 * insert);
+      this.supportHand.position.set(-.022 * reach, -.045 * reach - lower, (.267 - .055 * insert) * reach);
+    }
     this.supportHand.visible = !this.grenadeMesh.visible;
   }
 
@@ -376,26 +379,29 @@ export class ViewModel {
     const swayScale = (1 - this.adsBlend * 0.72) * Settings.data.cameraShake;
     const lagX = THREE.MathUtils.clamp(-lookDelta.x * 2.6, -0.09, 0.09);
     const lagY = THREE.MathUtils.clamp(lookDelta.y * 2.2, -0.075, 0.075);
-    this.swaySpring.target.set(lagX * swayScale, lagY * swayScale, 0);
-    this.swaySpring.update(dt);
 
     // ------------------------------------------------------------ movement
     // Same gait the eye rig uses, blended rather than stepped, so the weapon
     // and the head never disagree about where in the stride they are.
     const speed = player.speedNorm;
     const settled = 1 - THREE.MathUtils.clamp(player.airborneFor / 0.15, 0, 1);
-    const bobRate = THREE.MathUtils.lerp(
-      THREE.MathUtils.lerp(8.4, 6.2, player.stanceBlend), 10.4, player.sprintNorm
-    );
-    if (settled > 0) this.bobPhase = (this.bobPhase + dt * bobRate * Math.min(speed, 1.4)) % TAU;
+    // The weapon trails the footfalls without drifting out of phase
+    // when a jump, menu or weapon change interrupts the walk cycle.
+    const phase = player.bobPhase - .32;
+    const freedom = (1 - this.adsBlend) * Settings.data.cameraShake;
+    const lateral = player.velocity.x * Math.cos(player.yaw) - player.velocity.z * Math.sin(player.yaw);
+    const strafe = THREE.MathUtils.clamp(lateral / 5, -1, 1) * freedom;
+    const landing = THREE.MathUtils.clamp(player.landDip.value, -.65, .25) * freedom;
+    this.swaySpring.target.set(lagX * swayScale - strafe * .012, lagY * swayScale + landing * .039, strafe * .045);
+    this.swaySpring.update(dt);
     const bobAmt = player.bobStrength * settled
       * (1 - this.adsBlend * 0.82) * Settings.data.cameraShake;
 
-    const bobX = Math.sin(this.bobPhase) * 0.0155 * bobAmt;
+    const bobX = Math.sin(phase) * 0.0155 * bobAmt;
     // Matches the eye rig: a plain cosine at twice stride rate, no corners.
-    const bobY = Math.cos(this.bobPhase * 2) * -0.0068 * bobAmt;
-    const bobRoll = Math.sin(this.bobPhase + 0.6) * 0.030 * bobAmt;
-    const bobPitch = Math.sin(this.bobPhase * 2) * 0.018 * bobAmt;
+    const bobY = Math.cos(phase * 2) * -0.0068 * bobAmt;
+    const bobRoll = Math.sin(phase + 0.6) * 0.030 * bobAmt;
+    const bobPitch = Math.sin(phase * 2) * 0.018 * bobAmt;
 
     // idle breathing keeps the weapon alive when standing still
     const idle = (1 - Math.min(speed, 1)) * (1 - this.adsBlend * 0.55);
@@ -433,9 +439,9 @@ export class ViewModel {
     pos.z += this.recoilPos.value.z * 0.02;
 
     _euler.set(
-      this.rotSpring.value.x + bobPitch + this.recoilRot.value.x * 0.02 + breathRot * 0.5 - lookDelta.y * 0.9,
+      this.rotSpring.value.x + bobPitch + landing * .058 + this.recoilRot.value.x * 0.02 + breathRot * 0.5 - lookDelta.y * 0.9,
       this.rotSpring.value.y + this.recoilRot.value.y * 0.02 + breathRot - lookDelta.x * 1.1,
-      this.rotSpring.value.z + bobRoll + leanRoll + this.recoilRot.value.z * 0.02,
+      this.rotSpring.value.z + bobRoll + this.swaySpring.value.z + leanRoll + this.recoilRot.value.z * 0.02,
       'YXZ'
     );
     this.weapon.quaternion.setFromEuler(_euler);
@@ -447,10 +453,19 @@ export class ViewModel {
     this.boltSpring.update(dt);
     this.chSpring.target = 0;
     this.chSpring.update(dt);
-    this.bolt.position.z = WEAPON_ANCHORS.boltCarrier.z + this.boltSpring.value * 0.052;
-    this.chargingHandle.position.z = WEAPON_ANCHORS.chargingHandle.z + this.chSpring.value * 0.070;
+    this.bolt.position.z = this.boltSpring.value * 0.052;
+    this.chargingHandle.position.z = this.chSpring.value * 0.070;
 
     this._poseMagazine(weapon.reloadProgress);
+    if (this.primary === 'shotgun') {
+      // Let recoil settle before unlocking, then drive the fore-end home.
+      const { smoothstep } = THREE.MathUtils;
+      this.pumpTime += dt;
+      const stroke = .093 * smoothstep(this.pumpTime, .065, .20)
+        * (1 - smoothstep(this.pumpTime, .235, .38));
+      this.bolt.position.z = stroke;
+      this.supportHand.position.z += stroke;
+    }
 
     // ------------------------------------------------------------- anchors
     this.root.matrix.copy(camera.matrixWorld);

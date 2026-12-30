@@ -1,13 +1,9 @@
+import { BONE_COUNT } from '../../game/CharacterGeometry.js';
 import { GLSL_NOISE, GLSL_PACK } from './noise.glsl.js';
 import { GLSL_LIGHTING } from './world.glsl.js';
 
-/**
- * Rigid-bound character shader. One bone per vertex is all a clothed, armoured
- * soldier needs at gameplay distance — overlapping shoulder, elbow and knee
- * caps hide the joints — and it keeps the whole body to a single draw call
- * with an exact previous-frame pose for motion vectors.
- */
-
+// The uniform mesh blends two joints. Equipment uses just the first.
+// Project both poses with the same weights to preserve velocity across joints.
 export const CHARACTER_VERT = /* glsl */`
 precision highp float;
 precision highp int;
@@ -19,11 +15,12 @@ in float aLayer;
 in vec3 aTint;
 in float aWear;
 in float aBone;
+in vec2 aBlend;
 
 uniform mat4 viewMatrix;
 uniform mat4 projectionMatrix;
-uniform mat4 uBones[16];
-uniform mat4 uPrevBones[16];
+uniform mat4 uBones[${BONE_COUNT}];
+uniform mat4 uPrevBones[${BONE_COUNT}];
 uniform mat4 uPrevViewProjection;
 uniform vec4 uJitter;
 uniform float uHitFlash;
@@ -33,7 +30,7 @@ flat out int vBone;
 out vec3 vWorldPos;
 out vec3 vNormal;
 out vec2 vUv;
-out float vLayer;
+flat out float vLayer;
 out vec3 vTint;
 out float vWear;
 out vec4 vCurClip;
@@ -45,8 +42,18 @@ void main(){
   vBone = b;
   mat4 bone = uBones[b];
   vec4 wp = bone * vec4(position, 1.0);
+  vec4 previous = uPrevBones[b] * vec4(position, 1.);
+  vec3 n = mat3(bone) * normal;
+  float weight = aBlend.y / 255.;
+  if (weight > 0.) {
+    int other = int(aBlend.x);
+    vec4 local = vec4(position, 1.);
+    wp = mix(wp, uBones[other] * local, weight);
+    previous = mix(previous, uPrevBones[other] * local, weight);
+    n = mix(n, mat3(uBones[other]) * normal, weight);
+  }
   vWorldPos = wp.xyz;
-  vNormal = normalize(mat3(bone) * normal);
+  vNormal = normalize(n);
   vUv = uv;
   vLayer = aLayer;
   vTint = aTint;
@@ -54,7 +61,7 @@ void main(){
 
   vec4 clip = projectionMatrix * viewMatrix * wp;
   vCurClip = clip;
-  vPrevClip = uPrevViewProjection * uPrevBones[b] * vec4(position, 1.0);
+  vPrevClip = uPrevViewProjection * previous;
 
   clip.xy += uJitter.xy * clip.w;
   gl_Position = clip;
@@ -82,7 +89,7 @@ flat in int vBone;
 in vec3 vWorldPos;
 in vec3 vNormal;
 in vec2 vUv;
-in float vLayer;
+flat in float vLayer;
 in vec3 vTint;
 in float vWear;
 in vec4 vCurClip;
@@ -94,8 +101,8 @@ layout(location = 2) out vec4 outNormal;
 layout(location = 3) out vec4 outVelocity;
 
 vec3 perturbNormal(vec3 N, vec3 V, vec2 texcoord, vec3 mapN){
-  vec3 q0 = dFdx(-V);
-  vec3 q1 = dFdy(-V);
+  vec3 q0 = dFdx(vWorldPos);
+  vec3 q1 = dFdy(vWorldPos);
   vec2 st0 = dFdx(texcoord);
   vec2 st1 = dFdy(texcoord);
   vec3 T = normalize(q0 * st1.y - q1 * st0.y);
@@ -109,9 +116,12 @@ void main(){
   vec3 V = normalize(uCameraPos - vWorldPos);
   float viewDist = distance(uCameraPos, vWorldPos);
 
-  vec4 alb = texture(uAlbedoArray, vec3(vUv, vLayer));
-  vec3 orm = texture(uOrmArray, vec3(vUv, vLayer)).rgb;
-  vec3 nrmTex = texture(uNormalArray, vec3(vUv, vLayer)).xyz;
+  // Nylon uses the weave of gear cloth without its camouflage print.
+  // Layer 11 in the world atlas is striped market canvas.
+  float tile = vLayer == 11. ? 17. : vLayer;
+  vec4 alb = texture(uAlbedoArray, vec3(vUv, tile));
+  vec3 orm = texture(uOrmArray, vec3(vUv, tile)).rgb;
+  vec3 nrmTex = texture(uNormalArray, vec3(vUv, tile)).xyz;
 
   vec3 albedo = alb.rgb * vTint;
   // field wear: dust settles low on the body and on upward-facing gear
@@ -122,9 +132,21 @@ void main(){
   float rough = clamp(orm.g * (0.92 + vWear * 0.2), 0.06, 1.0);
   float metal = orm.b;
 
-  vec2 clothUV = vLocal.xy + vLocal.zy * vec2(0.77, 0.31);
-  if (vLayer > 16.5 && vBone != 2) {
-    float camoMask = fbm(clothUV * vec2(11., 19.), 3, .52);
+  vec2 clothUV = vec2(vLocal.x + vLocal.z * .71, vLocal.y - vLocal.z * .45);
+  clothUV += vec2(2.41, 1.13) * float(vBone);
+  if (vLayer == 25.) {
+    // Dye the light armour panels in UV space. Preserve baked seams, scuffs,
+    // the dark rubber and webbing, including across different detail levels.
+    float panel = smoothstep(.08, .39, alb.r);
+    float pattern = fbm(vUv * vec2(42., 69.), 3, .55);
+    vec3 dye = mix(vec3(.16,.26,.24), vec3(.39,.47,.42), smoothstep(.38,.43,pattern));
+    dye *= 1. - .56 * smoothstep(.59,.63,pattern);
+    albedo *= mix(vec3(.78), dye, panel);
+    rough = mix(.55,.84,panel);
+    metal = .07;
+  }
+  if (vLayer == 17.) {
+    float camoMask = fbm(clothUV * vec2(13., 22.), 4, .57);
     albedo *= mix(vec3(.46,.52,.41),vec3(1.52,1.32,1.03),smoothstep(.40,.44,camoMask));
     albedo *= 1. - .45 * smoothstep(.59,.61,camoMask);
   }
@@ -144,6 +166,15 @@ void main(){
 
   vec3 direct = s.direct;
   vec3 ambient = s.ambient;
+  if (vLayer == 14. && vWear < .05) {
+    // The wraparound lenses reflect a thin horizon beneath the sky.
+    vec3 reflected = reflect(-V, normalize(vNormal));
+    float horizon = smoothstep(-.05, .12, reflected.y);
+    vec3 coat = mix(vec3(.009,.012,.013), vec3(.038,.092,.11), horizon);
+    float rim = pow(1. - clamp(dot(V,normalize(vNormal)), 0., 1.), 3.);
+    ambient = coat * (1. + 2. * rim) * (0.1 + shIrradiance(vec3(0.,1.,0.)));
+    direct *= .18;
+  }
   // brief bright wash when a round lands, so hits read even in shadow
   direct += albedo * uHitFlash * vec3(2.8, 0.55, 0.3);
 
@@ -151,7 +182,7 @@ void main(){
   direct = mix(direct, vec3(0.0), fogAmount);
   ambient = mix(ambient, uFogColor, fogAmount);
 
-  outDirect = vec4(direct, 0.0);
+  outDirect = vec4(uForward ? direct + ambient : direct, 0.0);
   outAmbient = vec4(ambient, orm.r);
   outNormal = vec4(octEncode(N), rough, 0.25);
 

@@ -4,6 +4,7 @@ import { GLSL_NOISE, GLSL_PACK } from './noise.glsl.js';
 export const GLSL_LIGHTING = /* glsl */`
 ${GLSL_PACK}
 
+uniform bool uForward;
 uniform vec3 uSunDirection;
 uniform vec3 uSunColor;
 uniform vec3 uSkySH[9];
@@ -58,21 +59,33 @@ vec3 skyProbe(vec3 d){
 float cloudShadow(vec3 worldPos){
   if(uCloudShadowStrength <= 0.001) return 1.0;
   vec2 p = worldPos.xz * 0.0072 + uCloudShadowOffset;
-  float n = fbm(p, 4, 0.55);
+  float n = uForward ? vnoise(p) : fbm(p, 2, 0.55);
   float s = smoothstep(0.42, 0.68, n);
   return mix(1.0, 1.0 - uCloudShadowStrength, s);
 }
 
 float sampleCascade(vec3 worldPos, int cascade, float ndl, vec3 normal){
-  vec4 lp = uCascadeMatrix[cascade] * vec4(worldPos + normal * (0.035 + float(cascade)*0.055), 1.0);
+  vec4 lp = uCascadeMatrix[cascade] * vec4(worldPos + normal * (0.012 + float(cascade)*0.029), 1.0);
   vec3 proj = lp.xyz / lp.w;
   proj = proj * 0.5 + 0.5;
   if(proj.x < 0.002 || proj.x > 0.998 || proj.y < 0.002 || proj.y > 0.998 || proj.z > 1.0) return 1.0;
 
   float slope = clamp(1.0 - ndl, 0.0, 1.0);
-  float bias = (0.0009 + slope * 0.0032) * (1.0 + float(cascade)*1.6);
+  float bias = (0.00032 + slope * 0.0012) * (1.0 + float(cascade)*1.25);
   float texel = uShadowTexel * (1.0 + float(cascade)*0.35);
 
+  // On smaller shadow maps the texels already cover a wider area.
+  // A fixed four-tap filter avoids excess blur and per-pixel rotation.
+  if (uShadowTexel >= 1. / 1536.) {
+    vec2 o = vec2(.65, .32) * texel;
+    vec2 p = vec2(-o.y, o.x);
+    vec4 depths = vec4(
+      texture(uShadowMap, vec3(proj.xy + o, float(cascade))).r,
+      texture(uShadowMap, vec3(proj.xy - o, float(cascade))).r,
+      texture(uShadowMap, vec3(proj.xy + p, float(cascade))).r,
+      texture(uShadowMap, vec3(proj.xy - p, float(cascade))).r);
+    return dot(step(vec4(proj.z - bias), depths), vec4(.25));
+  }
   // rotated 3x3 optimised PCF
   float angle = hash12(floor(gl_FragCoord.xy)) * 6.2831853;
   float s = sin(angle), c = cos(angle);
@@ -158,7 +171,7 @@ SurfaceOut shadeSurface(vec3 worldPos, vec3 N, vec3 V, vec3 albedo, float rough,
   vec3 direct = vec3(0.0);
   if(ndl > 0.0){
     float sh = sunShadow(worldPos, viewDepth, ndl, N) * shadowScale;
-    sh *= cloudShadow(worldPos);
+    if (sh > .001) sh *= cloudShadow(worldPos);
     sh = max(sh, shadowFloor);
     if(sh > 0.001){
       vec3 H = normalize(L + V);
@@ -221,7 +234,7 @@ SurfaceOut shadeSurface(vec3 worldPos, vec3 N, vec3 V, vec3 albedo, float rough,
   // time it reaches a roofline.
   float downward = clamp(0.5 - N.y * 0.5, 0.0, 1.0);
   float nearGround = 1.0 - smoothstep(0.0, 7.0, worldPos.y);
-  vec3 bounce = vec3(0.62, 0.50, 0.33) * uSunColor * 0.20
+  vec3 bounce = vec3(0.62, 0.50, 0.33) * uSunColor * 0.16
     * downward * (0.30 + nearGround * 0.70);
   ambient += diffuseAlbedo * bounce * ao;
   vec3 R = reflect(-V, N);
@@ -256,7 +269,7 @@ in float aWear;
 uniform mat4 modelMatrix;
 uniform mat4 viewMatrix;
 uniform mat4 projectionMatrix;
-uniform mat3 normalMatrix;
+
 uniform mat4 uPrevViewProjection;
 uniform mat4 uPrevModelMatrix;
 uniform float uPrevModelValid;   // 0 for shared static materials, 1 for tracked dynamics
@@ -274,7 +287,9 @@ out vec4 vPrevClip;
 void main(){
   vec4 wp = modelMatrix * vec4(position, 1.0);
   vWorldPos = wp.xyz;
-  vNormal = normalize(normalMatrix * normal);
+  // Lighting, contact dirt and shadow bias all use world axes. The
+  // scene uses rigid transforms and uniform viewmodel scaling.
+  vNormal = normalize(mat3(modelMatrix) * normal);
   vUv = uv;
   vLayer = aLayer;
   vTint = aTint;
@@ -298,6 +313,10 @@ precision highp sampler2DArray;
 ${GLSL_NOISE}
 ${GLSL_LIGHTING}
 
+#ifdef STREET_CONTACTS
+uniform sampler2D uContactMap;
+uniform vec2 uContactExtent;
+#endif
 uniform sampler2DArray uAlbedoArray;
 uniform sampler2DArray uNormalArray;
 uniform sampler2DArray uOrmArray;
@@ -345,10 +364,15 @@ vec2 tileOffset(vec2 cell){
 
 struct TileBlend { vec2 uv1; vec2 uv2; vec2 uv3; vec3 w; vec2 dx; vec2 dy; };
 
-TileBlend tileBlend(vec2 uv){
+TileBlend tileBlend(vec2 uv, bool regular){
   TileBlend t;
   t.dx = dFdx(uv);
   t.dy = dFdy(uv);
+  if (regular) {
+    t.uv1 = t.uv2 = t.uv3 = uv;
+    t.w = vec3(1., 0., 0.);
+    return t;
+  }
 
   // Skew into a triangular lattice; 2*sqrt(3) makes cells roughly tile-sized.
   vec2 skewed = mat2(1.0, 0.0, -0.57735027, 1.15470054) * (uv * 3.4641016);
@@ -387,31 +411,64 @@ vec4 tiled(sampler2DArray tex, TileBlend t, float layer){
 }
 
 vec3 perturbNormal(vec3 N, vec3 V, vec2 texcoord, vec3 mapN){
-  vec3 q0 = dFdx(-V);
-  vec3 q1 = dFdy(-V);
+  vec3 q0 = dFdx(vWorldPos);
+  vec3 q1 = dFdy(vWorldPos);
   vec2 st0 = dFdx(texcoord);
   vec2 st1 = dFdy(texcoord);
-  vec3 T = normalize(q0 * st1.y - q1 * st0.y);
-  vec3 B = normalize(-q0 * st1.x + q1 * st0.x);
-  if(any(isnan(T)) || any(isnan(B))) return N;
-  T = normalize(T - N * dot(N, T));
-  B = cross(N, T);
+  // Flat material swatches have no UV area. Keep the mesh normal for
+  // those faces and account for mirrored islands in the imported maps.
+  float handedness = sign(st0.x * st1.y - st0.y * st1.x);
+  vec3 T = q0 * st1.y - q1 * st0.y;
+  T -= N * dot(N, T);
+  if(handedness == 0. || dot(T, T) < 1e-24) return N;
+  T = normalize(T) * handedness;
+  vec3 B = cross(N, T) * handedness;
   return normalize(mat3(T, B, N) * mapN);
 }
 
 void main(){
-  float layer = vLayer;
+  float layer = floor(vLayer + .5);
+  float sand = 0.;
+  if (vLayer < 0.) {
+    float x = abs(vWorldPos.x);
+    bool plaza = vWorldPos.z > 35. && vWorldPos.z < 62. && x < 20.;
+    bool road = x < 7.2 || (x > 23.4 && x < 29.2);
+    layer = road ? 9. : (x < 10.3 || plaza ? 2. : 15.);
+    sand = clamp(-1. - vLayer, 0., 1.);
+  }
   vec3 V = normalize(uCameraPos - vWorldPos);
   float viewDist = distance(uCameraPos, vWorldPos);
 
-  TileBlend tb = tileBlend(vUv);
-  vec4 alb = tiled(uAlbedoArray, tb, layer);
-  vec4 nrm = tiled(uNormalArray, tb, layer);
-  vec3 orm = tiled(uOrmArray, tb, layer).rgb;
+  // Preserve manufactured patterns and fabric weave. Only broad, organic
+  // surfaces need the cost of stochastic tiling.
+  bool regular = uForward || uViewmodelLight > 0. || layer >= 19. || layer == 11. || layer == 13. || layer == 8. || layer <= 5.;
+  TileBlend tb = tileBlend(vUv, regular || viewDist > 55.);
+  vec4 alb, nrm;
+  vec3 orm;
+  if (uForward) {
+    vec3 lookup = vec3(vUv, layer);
+    alb = texture(uAlbedoArray, lookup);
+    nrm = texture(uNormalArray, lookup);
+    orm = texture(uOrmArray, lookup).rgb;
+  } else {
+    alb = tiled(uAlbedoArray, tb, layer);
+    nrm = tiled(uNormalArray, tb, layer);
+    orm = tiled(uOrmArray, tb, layer).rgb;
+  }
+
+  if (sand > .01) {
+    vec3 drift = vec3(vUv, 10.);
+    alb = mix(alb, textureGrad(uAlbedoArray, drift, tb.dx, tb.dy), sand);
+    nrm = mix(nrm, textureGrad(uNormalArray, drift, tb.dx, tb.dy), sand);
+    orm = mix(orm, textureGrad(uOrmArray, drift, tb.dx, tb.dy).rgb, sand);
+  }
 
   // meso-scale world-space break-up so tiling never reads as a grid
-  float macro = fbm(vWorldPos.xz * 0.055 + vWorldPos.y * 0.021, 4, 0.55);
-  float macro2 = fbm(vWorldPos.xz * 0.4 + 31.0, 3, 0.5);
+  float macro = .5, macro2 = .5;
+  if (uViewmodelLight == 0.) {
+    macro = vnoise(vWorldPos.xz * .082 + vWorldPos.y * .035);
+    macro2 = vnoise(vWorldPos.xz * .51 + 31.);
+  }
 
   vec3 albedo = alb.rgb * vTint;
   albedo *= 0.86 + macro * 0.28;
@@ -424,6 +481,23 @@ void main(){
   dustMask *= (1.0 - uViewmodelLight) * (layer == 17.0 ? 0.0 : 1.0);
   albedo = mix(albedo, vec3(0.215, 0.171, 0.112), dustMask * 0.24);
 
+  #ifdef STREET_CONTACTS
+  if (vWorldPos.y < .35 && up > .78) {
+    vec2 p = vWorldPos.xz;
+    float contact = texture(uContactMap, p / uContactExtent + .5).r;
+    albedo *= 1. - contact * .68;
+    // Stagger the sidewalk slabs. Fade fine joints before they alias.
+    if (abs(p.x) > 7.45 && abs(p.x) < 10.25 && layer == 2.) {
+      vec2 grid = vec2((abs(p.x) - 7.45) / .92, p.y / 1.32);
+      grid.y += floor(grid.x) * .5;
+      vec2 edge = .5 - abs(fract(grid) - .5);
+      float joint = 1. - smoothstep(.004, .023, min(edge.x, edge.y));
+      albedo *= (.83 + .25 * vnoise(floor(grid) * 4.3))
+        * (1. - .52 * joint * (1. - smoothstep(7., 23., viewDist)));
+    }
+  }
+  #endif
+
   // Scuffed tire paths and remnants of road paint along the central avenue.
   if (abs(vWorldPos.x) < 7.2 && abs(vWorldPos.y) < .22 && up > .95 && (layer == 9. || layer == 10.)) {
     vec2 road = vWorldPos.xz;
@@ -434,7 +508,7 @@ void main(){
     float broken = smoothstep(.35,.63,macro2*.72 + grit*.28);
     albedo *= .81 - tracks * (.1 + .31 * broken);
     float stripe = 1.-smoothstep(.047,.069,abs(abs(road.x)-.125));
-    albedo = mix(albedo,vec3(.72,.49,.18), stripe * broken * .8);
+    albedo = mix(albedo,vec3(.72,.49,.18), stripe * broken * .8 * (1. - sand));
   }
 
   float wear = clamp(vWear * (0.4 + macro * 1.2), 0.0, 1.0);
@@ -456,38 +530,21 @@ void main(){
   splash *= 0.55 + macro2 * 0.7;
   albedo = mix(albedo, vec3(0.118, 0.094, 0.070), clamp(splash * 0.45, 0.0, 0.55));
 
-  // Drip staining: vertical streaks that fade downward from wherever they
-  // start, so sills, balconies and parapets all trail runs beneath them
-  // without needing to know where any of them are.
-  float streakNoise = fbm(vec2(vWorldPos.x + vWorldPos.z, vWorldPos.y * 0.06) * 2.4, 3, 0.55);
-  float streak = smoothstep(0.62, 0.95, streakNoise) * vertical;
-  streak *= smoothstep(0.0, 2.2, vWorldPos.y) * (0.35 + vWear * 0.8);
-  albedo = mix(albedo, albedo * vec3(0.62, 0.60, 0.56), clamp(streak * 0.5, 0.0, 0.5));
-
-  // Blown render: patches where the plaster has come off, exposing a coarser,
-  // greyer substrate. Sparse on purpose — this is an accent, not a texture.
-  // (Not named "patch": that is a reserved word in GLSL and compiles nowhere.)
-  //
-  // Thresholding one low-octave fbm gives evenly sized round blobs — the wall
-  // ends up with polka dots rather than damage. Warping the lookup with a
-  // second noise before thresholding tears the edges and varies the sizes,
-  // which is the difference between a stain and a broken surface.
-  vec2 blownUv = vWorldPos.xz * 0.32 + vWorldPos.y * 0.28 + 7.0;
-  blownUv += (fbm(blownUv * 2.7 + 19.0, 2, 0.5) - 0.5) * 1.6;
-  float blown = smoothstep(0.70, 0.88, fbm(blownUv, 4, 0.55));
-  blown *= vertical * vWear;
-  albedo = mix(albedo, vec3(0.40, 0.385, 0.355), clamp(blown * 0.55, 0.0, 0.55));
-
-  // Dirt and exposed substrate are rougher than the render they sit on.
+  // The wall scans already contain streaks, exposed aggregate and chips.
   float rough = clamp(orm.g * (0.9 + wear * 0.25) + dustMask * 0.16
-    + splash * 0.22 + blown * 0.25, 0.04, 1.0);
+    + splash * 0.22, 0.04, 1.0);
   float metal = orm.b * (1.0 - dustMask * 0.5) * (1.0 - clamp(splash, 0.0, 1.0) * 0.6);
   float ao = orm.r;
   if (uViewmodelLight > 0. && layer == 14.) {
     // Burnishing follows local surface UVs so it stays put during recoil.
     float polish = smoothstep(.49,.74,fbm(vUv * vec2(7.,85.),3,.55));
     rough = mix(rough,.32,polish*.76);
-    albedo *= .84 + .44 * polish;
+    albedo *= .57 + .34 * polish;
+  }
+  if (uViewmodelLight > 0. && layer == 17.) {
+    // Vary the dye within the weave without tinting the rubber panels.
+    float field = vnoise(vUv * 19.) + .32 * vnoise(vUv * 53.);
+    albedo *= mix(.42, 1.3, smoothstep(.54, .65, field));
   }
 
   vec3 mapN = nrm.xyz * 2.0 - 1.0;
@@ -530,7 +587,11 @@ void main(){
     float fillLum = dot(irrUp, vec3(0.2126, 0.7152, 0.0722));
     float fill = max(dot(N, normalize(V + vec3(0.0, 0.55, 0.0))), 0.0);
     float wrap = 0.40 + 0.60 * fill;
-    ambient += albedo * fillLum * (0.72 * uViewmodelLight * wrap);
+    // Keep specular metal distinct from the matte furniture. A broad
+    // reflection from the open sky rolls across bevels during inspection.
+    float skyStrip = smoothstep(.48, .93, reflect(-V, N).y);
+    ambient += fillLum * ao * (albedo * (.43 * wrap * (1. - .64 * metal))
+      + mix(vec3(.012), albedo, metal) * skyStrip * (1. - rough) * .32);
   }
 
   // aerial perspective is applied to the combined result later; split it here
@@ -540,7 +601,7 @@ void main(){
   direct = mix(direct, vec3(0.0), clamp(fogAmount, 0.0, 1.0));
   ambient = mix(ambient, fog, clamp(fogAmount, 0.0, 1.0));
 
-  outDirect = vec4(direct, 0.0);
+  outDirect = vec4(uForward ? direct + ambient : direct, 0.0);
   outAmbient = vec4(ambient, ao);
   outNormal = vec4(octEncode(N), rough, 0.25);
 

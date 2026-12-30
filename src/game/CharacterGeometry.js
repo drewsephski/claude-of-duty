@@ -1,9 +1,10 @@
+import { addModel, finishOperator } from '../assets/FieldModels.js';
 import * as THREE from 'three';
 import { LAYER } from '../world/MaterialLibrary.js';
 import { GeometryBuilder } from '../world/GeometryBuilder.js';
 
 /**
- * Procedural soldier. Built in bone-local frames where +Y always points from
+ * Rigid kit fits the skinned body in bone-local frames. +Y points from
  * the joint toward its child, so the same geometry works whether the pose comes
  * from the animation rig or from the ragdoll solver.
  *
@@ -18,9 +19,9 @@ export const BONE = {
   UPPERARM_R: 6, FOREARM_R: 7, HAND_R: 8,
   THIGH_L: 9, SHIN_L: 10, FOOT_L: 11,
   THIGH_R: 12, SHIN_R: 13, FOOT_R: 14,
-  WEAPON: 15
+  WEAPON: 15, MAGAZINE: 16
 };
-export const BONE_COUNT = 16;
+export const BONE_COUNT = 17;
 
 export const BONE_LENGTH = {
   [BONE.PELVIS]: 0.36,
@@ -45,24 +46,22 @@ export const BONE_LENGTH = {
  */
 export const TEAM_PALETTES = {
   A: {
-    uniform: [0.62, 0.57, 0.42],   // sun-bleached tan
+    uniform: [.58, .76, 1.02],    // cool blue-grey
     carrier: [0.24, 0.24, 0.20],   // dark olive plate carrier
     helmet: [0.44, 0.42, 0.34],
     accent: [0.24, 0.46, 0.70],    // team blue
-    gloves: [0.18, 0.17, 0.15],
-    skin: [0.70, 0.51, 0.38]
+    gloves: [0.18, 0.17, 0.15]
   },
   B: {
     // Warm olive against cold near-black. Under a midday sun a purely
     // value-based split washes out — the exposure lifts the vest until it sits
     // a shade off the sleeves — but a hue split survives it, so the carrier
     // reads as armour over cloth rather than as a slightly darker rectangle.
-    uniform: [0.40, 0.37, 0.29],   // olive drab field uniform
+    uniform: [.85, .89, .78],      // olive drab field uniform
     carrier: [0.13, 0.13, 0.16],   // near-black, cool
     helmet: [0.21, 0.22, 0.25],
     accent: [0.68, 0.14, 0.10],    // team red
-    gloves: [0.10, 0.10, 0.11],
-    skin: [0.60, 0.42, 0.32]
+    gloves: [0.10, 0.10, 0.11]
   }
 };
 
@@ -71,179 +70,124 @@ const POLY = LAYER.POLYMER;
 const METAL = LAYER.GUNMETAL;
 const NYLON = LAYER.FABRIC;
 
-/** Vertical capsule-ish limb segment in bone space (origin at the joint). */
-function limb(b, length, rTop, rBottom, opts, segments = 8) {
-  b.addCylinder(0, 0, 0, rTop, rBottom, length, segments, { ...opts, caps: false });
-  b.addBlob(0, 0, 0, rTop * 1.06, rTop * 0.9, rTop * 1.06, segments, 4, opts);
-  b.addBlob(0, length, 0, rBottom * 1.04, rBottom * 0.85, rBottom * 1.04, segments, 4, opts);
-}
-
 function pouch(b, x, y, z, w, h, d, opts) {
+  const dir = Math.sign(z);
+  const edge = { ...opts, tint: mul(opts.tint, 1.35) };
   b.addBox(x, y, z, w, h, d, opts);
-  b.addBox(x, y + h * 0.5, z, w * 0.94, h * 0.16, d * 1.08, { ...opts, tint: mul(opts.tint, 0.86) });
-  b.addBox(x, y - h * 0.42, z - d * 0.5, w * 0.3, h * 0.2, 0.006, { ...opts, tint: mul(opts.tint, 0.7) });
+  b.addBox(x, y + h * 0.38, z, w * 1.03, h * 0.31, d * 1.12, edge);
+  b.addBox(x, y, z + dir * d * 0.54, w * 0.26, h * 0.80, 0.008, edge);
+  b.addBox(x, y - h * 0.22, z + dir * d * 0.61, w * 0.38, 0.016, 0.009, {
+    ...opts, layer: POLY, tint: [0.14, 0.15, 0.13]
+  });
 }
 
 function mul(c, k) { return [c[0] * k, c[1] * k, c[2] * k]; }
 
-export function buildSoldier(team = 'A', variant = 0, rng) {
+// The distance mesh uses the same parts, joint weights and materials. It
+// drops small fittings and samples fewer rings on curved surfaces.
+class DistantSoldier extends GeometryBuilder {
+  addProfile(x, y, z, sections, segments, opts) {
+    const rings = sections.filter((_, i) => i % 2 === 0 || i === sections.length - 1);
+    return super.addProfile(x, y, z, rings, 7, opts);
+  }
+
+  addBlob(x, y, z, rx, ry, rz, segments, rings, opts) {
+    if (Math.max(rx, ry, rz) < .04) return this;
+    return super.addBlob(x, y, z, rx, ry, rz, 6, 4, opts);
+  }
+
+  addCylinder(x, y, z, r1, r2, height, segments, opts) {
+    return super.addCylinder(x, y, z, r1, r2, height, 6, opts);
+  }
+
+  addBox(x, y, z, w, h, d, opts) {
+    if (Math.min(w, h, d) < .012 || Math.max(w, h, d) < .04) return this;
+    return super.addBox(x, y, z, w, h, d, opts);
+  }
+}
+
+export function buildSoldier(team = 'A', variant = 0, rng, distant = false) {
   const pal = TEAM_PALETTES[team] || TEAM_PALETTES.A;
   const jitter = (v, amt) => v.map((c) => c * (1 + (rng.next() - 0.5) * amt));
-  const uniform = { layer: CLOTH, tint: jitter(pal.uniform, 0.14), wear: 0.7, uvScale: 5.5 };
-  const carrier = { layer: NYLON, tint: jitter(pal.carrier, 0.10), wear: 0.65, uvScale: 6.5 };
+  const suit = jitter(pal.uniform, .12);
+  const carrier = { layer: NYLON, tint: jitter(mul(pal.carrier, variant === 1 ? 1.15 : 1.0), 0.10), wear: 0.65, uvScale: 6.5 };
   const helmetMat = { layer: POLY, tint: jitter(pal.helmet, 0.08), wear: 0.55, uvScale: 7 };
   const glove = { layer: POLY, tint: pal.gloves, wear: 0.6, uvScale: 12 };
-  const boot = { layer: POLY, tint: [0.15, 0.13, 0.12], wear: 0.75, uvScale: 8 };
-  const skin = { layer: CLOTH, tint: pal.skin, wear: 0.25, uvScale: 14 };
   const accent = { layer: NYLON, tint: pal.accent, wear: 0.6, uvScale: 9 };
   const gun = { layer: METAL, tint: [0.22, 0.24, 0.26], wear: 0.6, uvScale: 9 };
   // Team marking. Big, flat and unshaded by detail — this is the part that has
   // to survive being four pixels tall, so it gets no wear and no fine uv.
   const mark = { layer: NYLON, tint: pal.accent, wear: 0.15, uvScale: 3 };
 
-  const b = new GeometryBuilder(null, `soldier-${team}`);
+  const Builder = distant ? DistantSoldier : GeometryBuilder;
+  const b = new Builder(null, `soldier-${team}`);
 
-  // ------------------------------------------------------------ pelvis/torso
+  const webbing = { ...carrier, tint: mul(carrier.tint, 1.6) };
+  const rubber = { ...glove, tint: [0.16, 0.16, 0.15] };
+  const hardware = { ...gun, tint: [0.53, 0.52, 0.46] };
   b.setBone(BONE.PELVIS);
-  b.addBox(0, 0.055, 0, 0.30, 0.17, 0.20, uniform);
-  b.addBlob(0, 0.21, -0.005, 0.17, 0.205, 0.112, 16, 9, uniform);
-  for (let i = 0; i < 4; i++) {
-    b.addBox(0, 0.19 + i * 0.041, 0, 0.316, 0.026, 0.224, carrier);
+  b.addProfile(0, 0, 0, [[.02,.166,.112],[.028,.179,.119],[.078,.176,.119],[.083,.161,.11]], 18, carrier);
+  b.addBox(0, .055, -.12, .072, .045, .018, rubber);
+  b.addBox(0, .055, -.13, .045, .024, .004, hardware);
+  for (const side of [-1, 1]) {
+    pouch(b, side * .131, .046, .075, .084, .12, .086, carrier);
+    b.addBox(side * .076, .053, -.108, .035, .063, .019, webbing);
   }
-  // belt with kit
-  b.addBox(0, 0.055, 0, 0.315, 0.048, 0.212, { ...carrier, tint: mul(carrier.tint, 0.8) });
-  b.addBox(0, 0.055, -0.108, 0.070, 0.040, 0.014, { ...carrier, tint: [0.6, 0.58, 0.5] });
-  // drop holster on the right thigh line
-  b.addBox(0.135, 0.005, 0.03, 0.055, 0.13, 0.075, { ...carrier, tint: mul(carrier.tint, 0.9) });
-  b.addBox(0.135, 0.062, 0.03, 0.048, 0.03, 0.062, { ...glove });
-  // dump pouch on the left
-  b.addBox(-0.148, 0.030, 0.020, 0.045, 0.11, 0.09, accent);
+  b.addProfile(0, 0, 0, [
+    [.165,.144,.094], [.18,.177,.126], [.35,.189,.129], [.385,.17,.11]
+  ], 16, carrier);
+  for (let i = 0; i < 3; i++) {
+    pouch(b, (i - 1) * .081, .274, -.135, .075, .148, .061, webbing);
+    b.addBox((i - 1) * .081, .35, -.137, .063, .023, .035, rubber);
+  }
 
   b.setBone(BONE.CHEST);
-  // ribcage / shoulders
-  b.addBox(0, 0.075, -0.008, 0.34, 0.19, 0.21, uniform);
-  b.addBox(0, 0.165, -0.010, 0.375, 0.09, 0.205, uniform);
-  // plate carrier front and back with a defined shoulder yoke
-  b.addBox(0, 0.085, -0.108, 0.285, 0.235, 0.036, carrier);
-  b.addBox(0, 0.085, 0.104, 0.285, 0.235, 0.034, carrier);
-  b.addBox(0.152, 0.085, 0, 0.030, 0.20, 0.20, { ...carrier, tint: mul(carrier.tint, 0.92) });
-  b.addBox(-0.152, 0.085, 0, 0.030, 0.20, 0.20, { ...carrier, tint: mul(carrier.tint, 0.92) });
-  b.addBox(0.098, 0.185, -0.010, 0.075, 0.045, 0.215, carrier);
-  b.addBox(-0.098, 0.185, -0.010, 0.075, 0.045, 0.215, carrier);
-  // magazine pouches across the chest
-  for (let i = 0; i < 3; i++) {
-    pouch(b, -0.088 + i * 0.088, 0.048, -0.140, 0.078, 0.115, 0.050, {
-      ...carrier, tint: mul(carrier.tint, 0.95 + i * 0.02)
-    });
+  // Front and back plates with a narrower cut at the collar.
+  for (const side of [-1, 1]) {
+    b.addProfile(0, 0, side * .106, [
+      [-.06,.144,.027], [-.038,.167,.043], [.096,.161,.047],
+      [.176,.108,.036], [.184,.10,.027]
+    ], 16, carrier);
+    for (let row = 0; row < 3; row++) {
+      b.addBox(0, -.015 + row * .033, side * .153, .257, .018, .009, webbing);
+      for (let k = -3; k <= 3; k++) {
+        b.addBox(k * .036, -.015 + row * .033, side * .158, .004, .019, .003, carrier);
+      }
+    }
+    b.addBox(0, .118, side * .149, .136, .051, .012, rubber);
+    b.addBox(0, .118, side * .156, .115, .033, .005, mark);
+    b.addBox(side * .11, .172, -.018, .052, .044, .218, webbing);
+    b.addBox(side * .11, .126, -.123, .05, .094, .036, webbing);
+    b.addBox(side * .11, .115, -.143, .055, .033, .018, rubber);
+    b.addBox(side * .11, .115, -.154, .036, .014, .006, hardware);
   }
-  // admin pouch, radio, IFAK
-  pouch(b, 0.108, 0.150, -0.128, 0.070, 0.070, 0.042, accent);
-  b.addBox(-0.118, 0.150, 0.106, 0.060, 0.100, 0.048, { ...carrier, tint: [0.16, 0.16, 0.17] });
-  // Radio whip. Long enough to break the head-and-shoulders rectangle, which
-  // is most of what tells a soldier from a post at a distance.
-  b.addCylinder(-0.118, 0.198, 0.106, 0.005, 0.004, 0.30, 6, { ...gun, tint: [0.12, 0.12, 0.12], caps: false });
-  pouch(b, 0.120, 0.020, 0.104, 0.060, 0.075, 0.048, carrier);
-  // hydration bladder
-  b.addBox(0, 0.130, 0.132, 0.190, 0.180, 0.060, { ...carrier, tint: mul(carrier.tint, 0.85) });
-  // shoulder straps and buckles
-  b.addBox(0.075, 0.190, -0.100, 0.045, 0.040, 0.030, { ...accent, tint: mul(accent.tint, 0.8) });
-  b.addBox(-0.075, 0.190, -0.100, 0.045, 0.040, 0.030, { ...accent, tint: mul(accent.tint, 0.8) });
-  // Team panel across the top of the carrier, front and back. A soldier at
-  // thirty metres is a dozen pixels of torso; this is what colours them.
-  b.addBox(0, 0.176, -0.122, 0.150, 0.052, 0.014, mark);
-  b.addBox(0, 0.176, 0.118, 0.150, 0.052, 0.014, mark);
+  b.addProfile(.005, .018, .165, [
+    [-.122,.078,.041], [-.104,.107,.065], [.074,.11,.064],
+    [.114,.095,.052], [.128,.045,.024], [.132,0,0]
+  ], 12, carrier);
+  for (const x of [-.063, .063]) {
+    b.addBox(x, .017, .216, .019, .203, .014, webbing);
+    b.addBox(x, .058, .225, .027, .031, .013, rubber);
+  }
+  pouch(b, -.119, .071, .13, .066, .16, .064, rubber);
+  b.addCylinder(-.119, .142, .13, .005, .003, .295, 6, gun);
+  b.addCylinder(-.119, .142, .13, .012, .009, .059, 8, rubber);
 
   b.setBone(BONE.HEAD);
-  // neck, then head, then helmet shell over it
-  b.addCylinder(0, -0.02, 0.005, 0.052, 0.055, 0.07, 8, { ...skin, caps: false });
-  b.addBlob(0, 0.085, 0.004, 0.087, 0.105, 0.098, 12, 8, skin);
-  // Balaclava, wraparound lenses, ear protection and a raised helmet brim.
-  const mask = { ...carrier, tint: variant === 1 ? [0.4, 0.33, 0.25] : [0.115, 0.11, 0.1] };
-  const lens = { ...gun, tint: [0.14, 0.23, 0.27], wear: 0.1 };
-  b.addBlob(0, 0.042, -0.037, 0.083, 0.077, 0.081, 14, 8, mask);
-  b.addBlob(0, 0.067, -0.098, 0.022, 0.027, 0.026, 10, 5, mask);
-  b.addBlob(0, 0.155, 0.005, 0.112, 0.087, 0.12, 18, 10, helmetMat);
-  b.addBlob(0, 0.134, -0.027, 0.11, 0.018, 0.116, 16, 6, helmetMat);
-  b.addBox(0, 0.164, -0.112, 0.047, 0.046, 0.021, glove);
-  b.addBox(0, 0.17, -0.126, 0.026, 0.028, 0.013, gun);
-  b.addBox(0, 0.11, 0.112, 0.09, 0.052, 0.034, mask);
+  buildHelmet(b, variant, helmetMat, carrier, rubber, gun, hardware);
+
+  // Team bands stay rigid against the shoulder guards.
   for (const side of [-1, 1]) {
-    b.addBlob(side * 0.041, 0.098, -0.086, 0.051, 0.032, 0.032, 12, 6, glove);
-    b.addBlob(side * 0.041, 0.098, -0.093, 0.044, 0.024, 0.031, 14, 7, lens);
-    b.addBlob(side * 0.099, 0.075, 0.006, 0.026, 0.056, 0.041, 12, 6, glove);
-    b.addBox(side * 0.106, 0.13, 0.006, 0.016, 0.031, 0.105, carrier);
-    b.addBox(side * 0.117, 0.074, 0.01, 0.016, 0.059, 0.047, helmetMat);
-  }
-  if (variant !== 0) {
-    b.addCylinderBetween(new THREE.Vector3(-0.12, 0.07, 0), new THREE.Vector3(-0.053, 0.038, -0.135),
-      0.004, 0.005, 6, gun);
-    b.addBlob(-0.043, 0.038, -0.135, 0.023, 0.011, 0.012, 8, 5, glove);
-  }
-
-  // ------------------------------------------------------------------- arms
-  for (const side of [-1, 1]) {
-    const ua = side < 0 ? BONE.UPPERARM_L : BONE.UPPERARM_R;
-    const fa = side < 0 ? BONE.FOREARM_L : BONE.FOREARM_R;
-    const hd = side < 0 ? BONE.HAND_L : BONE.HAND_R;
-
-    b.setBone(ua);
-    limb(b, BONE_LENGTH[ua], 0.073, 0.056, uniform, 12);
-    b.addBlob(0, 0.01, 0, 0.075, 0.070, 0.075, 10, 6, { ...carrier, tint: mul(carrier.tint, 0.95) });
-    b.addBox(side * 0.055, 0.06, 0, 0.014, 0.055, 0.055, { ...accent, tint: mul(accent.tint, 0.75) });
-
-    b.setBone(fa);
-    limb(b, BONE_LENGTH[fa], 0.062, 0.043, uniform, 12);
-    // rolled cuff and elbow pad
-    b.addBlob(0, 0.005, 0, 0.058, 0.050, 0.058, 9, 5, { ...glove, tint: mul(glove.tint, 1.4) });
-    b.addBox(0, BONE_LENGTH[fa] - 0.02, 0, 0.092, 0.032, 0.092, { ...uniform, tint: mul(uniform.tint, 0.9) });
-
-    b.setBone(hd);
-    b.addBlob(0, 0.032, 0, 0.04, 0.054, 0.035, 10, 6, glove);
-    for (let i = 0; i < 4; i++) {
-      b.addBlob(0.011, 0.01 + i * 0.019, -0.017, 0.038, 0.011, 0.022, 8, 4, glove);
-    }
-    b.addBox(0, 0.070, -0.006, 0.052, 0.030, 0.042, glove);
-    b.addBox(0, 0.030, -0.026, 0.050, 0.055, 0.010, { ...glove, tint: mul(glove.tint, 0.7) });
-  }
-
-  // ------------------------------------------------------------------- legs
-  for (const side of [-1, 1]) {
-    const th = side < 0 ? BONE.THIGH_L : BONE.THIGH_R;
-    const sh = side < 0 ? BONE.SHIN_L : BONE.SHIN_R;
-    const ft = side < 0 ? BONE.FOOT_L : BONE.FOOT_R;
-
-    b.setBone(th);
-    limb(b, BONE_LENGTH[th], 0.099, 0.079, uniform, 12);
-    b.addCylinder(0, 0.158, 0, 0.09, 0.087, 0.036, 12, carrier);
-    // thigh cargo pocket
-    b.addBox(side * 0.087, 0.19, 0.008, 0.047, 0.145, 0.123, { ...uniform, tint: mul(uniform.tint, 0.82) });
-    b.addBox(side * 0.091, 0.239, 0.008, 0.051, 0.036, 0.13, carrier);
-
-    b.setBone(sh);
-    limb(b, BONE_LENGTH[sh], 0.073, 0.054, uniform, 12);
-    // knee pad over the top of the shin
-    b.addBox(0, 0.030, -0.052, 0.105, 0.115, 0.030, { ...glove, tint: [0.18, 0.17, 0.16] });
-    b.addBlob(0, 0.012, -0.032, 0.072, 0.062, 0.062, 10, 6, { ...glove, tint: [0.20, 0.19, 0.18] });
-    // blousing at the boot top
-    b.addBox(0, BONE_LENGTH[sh] - 0.045, 0, 0.115, 0.075, 0.115, {
-      ...uniform, tint: mul(uniform.tint, 0.95)
-    });
-
-    b.setBone(ft);
-    b.addBlob(0, 0.027, -0.055, 0.064, 0.059, 0.117, 12, 7, boot);
-    b.addBlob(0, 0.073, 0.01, 0.055, 0.071, 0.073, 12, 6, boot);
-    b.addBox(0, -0.021, -0.062, 0.108, 0.030, 0.198, { ...boot, tint: [0.10, 0.09, 0.08] });
-
-    for (let i = 0; i < 4; i++) {
-      b.addBox(0, 0.093 - i * 0.006, -0.055 - i * 0.017, 0.065, 0.005, 0.008, { ...boot, tint: [0.30, 0.28, 0.25] });
-    }
+    b.setBone(side < 0 ? BONE.UPPERARM_L : BONE.UPPERARM_R);
+    b.addCylinder(0, .103, 0, .082, .078, .043, 12, accent);
+    b.addBox(-side * .081, .124, 0, .007, .045, .064, mark);
   }
 
   // ------------------------------------------------------- carried carbine
   b.setBone(BONE.WEAPON);
-  buildThirdPersonCarbine(b, gun, variant);
+  buildThirdPersonCarbine(b, gun, variant, distant);
 
-  return b.build();
+  return finishOperator(b, distant, LAYER.SUIT, suit);
 }
 
 /**
@@ -251,21 +195,78 @@ export function buildSoldier(team = 'A', variant = 0, rng) {
  * viewmodel — handguard, optic, magazine, collapsible stock — at a fraction of
  * the triangles, because at ten metres nobody counts the rail slots.
  */
-function buildThirdPersonCarbine(b, gun, variant) {
+function buildThirdPersonCarbine(b, gun, variant, distant) {
   const poly = { layer: LAYER.POLYMER, tint: [0.32, 0.34, 0.31], wear: 0.55, uvScale: 10 };
   const sniper = variant === 3;
   const tube = (y, start, end, r, mat) => b.addCylinderBetween(
     new THREE.Vector3(0, y, start), new THREE.Vector3(0, y, end), r, r, 10, mat);
-  b.addBox(0, 0, -0.09, 0.046, 0.068, 0.22, gun);
-  b.addBox(0, -0.026, 0.105, 0.042, 0.076, 0.18, poly);
-  b.addBox(0, -0.06, -0.052, 0.033, 0.09, 0.044, poly);
-  b.addBox(0, -0.086, -0.146, 0.035, 0.148, 0.063, gun);
-  tube(0, -0.18, -0.38, 0.032, poly);
-  tube(0, -0.38, sniper ? -0.71 : -0.47, 0.011, gun);
+  const steel = { ...gun, tint: [.72, .71, .65], wear: .29 };
+  const layer = distant ? LAYER.PATROL : LAYER.CARBINE;
+  const origin = [0, 0, -.14];
+  addModel(b, distant ? 'patrolFar' : 'patrol', layer, origin, [1, 1, 1], 0);
+  b.setBone(BONE.MAGAZINE);
+  addModel(b, distant ? 'patrolMagFar' : 'patrolMag', layer, origin, [1, .68, 1], 0);
+  b.setBone(BONE.WEAPON);
   b.addBox(0, 0.043, -0.119, 0.031, 0.024, 0.21, gun);
   tube(0.075, 0, sniper ? -0.28 : -0.098, 0.027, gun);
+  tube(.075, -.006, .002, .031, poly);
+  tube(.075, .002, .003, .022, { ...gun, wear: .01 });
+  tube(.075, -.086, -.099, .031, poly);
+  b.addCylinder(0, .093, -.052, .014, .014, .022, 10, steel);
   if (sniper) {
     tube(0.075, -0.22, -0.28, 0.039, poly);
     tube(0, -0.57, -0.72, 0.022, poly);
+  }
+}
+
+function buildHelmet(b, variant, shell, fabric, rubber, metal, hardware) {
+  const mask = { ...fabric, tint: variant === 1 ? [.36, .31, .24] : [.12, .12, .13] };
+  const lens = { ...metal, tint: [.055, .115, .145], wear: .01 };
+  // Hood, chin, nose bridge, brow. The front gathers beneath the goggles.
+  b.addProfile(0, 0, 0, [
+    [-.053,.072,.069], [-.025,.081,.076,-.01], [.007,.068,.084,-.017],
+    [.03,.074,.095,-.019], [.047,.079,.093,-.018,.7], [.065,.081,.101,-.019],
+    [.094,.085,.10,-.005], [.16,.083,.087]
+  ], 18, mask);
+  b.addBlob(0, .069, -.107, .019, .03, .022, 10, 6, mask);
+  b.addProfile(0, 0, 0, [
+    [.105,.092,.104,.005], [.126,.111,.127,-.003], [.154,.11,.121],
+    [.183,.102,.11], [.213,.078,.085], [.231,.045,.052], [.236,0,0]
+  ], 20, shell);
+  // Fabric cover, rim and elastic retention band follow the shell.
+  const cover = { ...shell, layer: CLOTH, tint: mul(shell.tint, 1.43) };
+  b.addProfile(0, 0, 0, [
+    [.137,.112,.129,-.003], [.155,.112,.123], [.184,.104,.112],
+    [.214,.08,.087], [.233,.046,.054], [.238,0,0]
+  ], 20, cover);
+  b.addProfile(0, 0, 0, [
+    [.118,.11,.125,-.004], [.128,.114,.13,-.003], [.138,.114,.13,-.003]
+  ], 20, rubber);
+  b.addProfile(0, 0, 0, [[.152,.114,.125], [.161,.114,.124]], 20, fabric);
+  b.addBox(0, .16, -.121, .044, .055, .018, rubber);
+  b.addBox(0, .16, -.132, .028, .031, .009, hardware);
+  b.addBox(0, .16, -.137, .018, .021, .005, metal);
+  b.addBox(0, .11, .111, .09, .05, .034, mask);
+  for (const side of [-1, 1]) {
+    b.pushTransform(new THREE.Matrix4().makeRotationY(-side * .36).setPosition(side * .042, .094, -.096));
+    b.addBlob(0, 0, 0, .055, .037, .024, 16, 8, rubber);
+    b.addProfile(0, 0, -.013, [
+      [-.024,.025,.006], [-.018,.043,.013], [.012,.048,.015], [.022,.042,.008]
+    ], 14, lens);
+    b.popTransform();
+    b.addBlob(side * .098, .071, .004, .027, .055, .041, 14, 8, rubber);
+    b.addBox(side * .106, .135, .006, .016, .028, .105, fabric);
+    b.addBlob(side * .115, .071, .004, .015, .044, .034, 12, 6, shell);
+    b.addCylinderBetween(new THREE.Vector3(side * .111, .13, .032),
+      new THREE.Vector3(side * .13, .081, .007), .004, .004, 6, hardware);
+    b.addBox(side * .127, .071, .004, .009, .026, .029, fabric);
+    b.addBox(side * .036, .172, -.119, .019, .012, .007, metal);
+    for (let i = 0; i < 4; i++) {
+      b.addBox(side * .115, .136, -.026 + i * .02, .005, .013, .011, metal);
+    }
+  }
+  if (variant !== 0) {
+    b.addCylinderBetween(new THREE.Vector3(-.12,.069,0), new THREE.Vector3(-.05,.031,-.132), .004,.004,6,metal);
+    b.addBlob(-.041, .031, -.132, .021, .011, .011, 9, 5, rubber);
   }
 }

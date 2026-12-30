@@ -1,3 +1,4 @@
+import { chooseScale } from '../render/FrameBudget.js';
 import * as THREE from 'three';
 import { Settings } from '../core/Settings.js';
 import { Input } from '../core/Input.js';
@@ -14,6 +15,7 @@ import { RigidWorld } from '../physics/RigidWorld.js';
 import { NavGrid } from '../ai/NavGrid.js';
 import { Director } from '../ai/Director.js';
 
+import { disposeSharedCharacterGeometry } from './Character.js';
 import { Player } from './Player.js';
 import { PlayerTarget } from './PlayerTarget.js';
 import { Match } from './Match.js';
@@ -122,17 +124,6 @@ const SPRINT_FOV_GAIN = 1.07;
  */
 const MOTION_BLUR_REFERENCE_DT = 1 / 60;
 
-// Dynamic resolution: step size, floor as a fraction of the preset, and the
-// minimum seconds between two changes.
-const DYNRES_STEP = 0.1;
-const DYNRES_FLOOR = 0.6;
-// Seconds between scale changes. Every change reallocates the graph and resets
-// the temporal history with it, which costs one fully aliased frame — so a
-// marginal frame budget produced a visible hitch every second, on a loop. That
-// reads as the camera intermittently lagging out, and it is worse than simply
-// running a little under target. Rare and decisive beats frequent and small.
-const DYNRES_COOLDOWN = 3.0;
-
 const DIFFICULTY_SKILL = {
   recruit: [0.18, 0.38],
   regular: [0.38, 0.62],
@@ -182,14 +173,13 @@ export class Game {
       throw new Error(describeContextFailure(creationError) || err.message);
     }
     this._bindContextLoss();
-    this.renderer.setPixelRatio(1);
     this.renderer.autoClear = true;
-    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     if (!this.renderer.capabilities.isWebGL2) {
       throw new Error('WebGL2 is required.');
     }
 
     this.quality = Settings.preset;
+    this._sizeCanvas();
     const qp = new URLSearchParams(location.search);
     if (qp.has('nomb')) this.quality.motionBlur = 'off';
     if (qp.has('notaa')) this.quality.taa = false;
@@ -200,21 +190,20 @@ export class Game {
     // graph, the sky, the whole district, the navmesh — runs for free inside
     // that window instead of after it. Only the texture arrays themselves have
     // to exist now, and the constructor allocates those.
-    await loading.step(0.10, 'Generating materials');
+    await loading.step(0.10, 'Loading material library');
     // Material resolution is chosen once, here, because the arrays are baked
     // at boot and resizing them means rebuilding every layer — so a quality
     // change mid-session moves everything except this, and this follows on the
-    // next load. 1024 quadruples texel density for ~250MB of texture memory;
-    // 2048 would be a gigabyte, which is not a trade worth offering.
+    // next load. Doubling the side length quadruples texture memory.
     const level = Settings.qualityLevel;
     this.materialLibrary = new MaterialLibrary(
-      this.renderer, level >= 6 ? 1024 : 512, level >= 6 ? 16 : 8
+      this.renderer, level >= 6 ? 1024 : 512, level >= 6 ? 16 : level === 3 ? 4 : 8
     );
     const materialsCompiled = this.materialLibrary.compile();
 
     await loading.step(0.16, 'Building render graph');
     this.graph = new RenderGraph(this.renderer, this.quality);
-    this.graph.resize(window.innerWidth, window.innerHeight, true);
+    this.graph.resize(this.canvas.width, this.canvas.height, true);
     this.graph.debugView = parseInt(qp.get('debug') ?? '0', 10) || 0;
 
     await loading.step(0.22, 'Baking sky and irradiance');
@@ -290,7 +279,7 @@ export class Game {
 
     await loading.step(0.88, 'Building interface');
     this.hud = new HUD(this.uiRoot, this.nav);
-    this.menu = new Menu(this.uiRoot, { audio: this.audio, renderer: this.renderer });
+    this.menu = new Menu(this.uiRoot, { albedo: this.materialLibrary.albedo, audio: this.audio, renderer: this.renderer });
 
     this._wireCallbacks();
 
@@ -365,6 +354,27 @@ export class Game {
     this.renderer.compile(this.combat.scene, cam);
     this.renderer.compile(this.combat.transparentScene, cam);
     this.renderer.compile(this.viewModel.root, cam);
+  }
+
+  // Three uploads buffers lazily on the first draw. Stage both detail
+  // levels once per variant so a close encounter or quick scope doesn't
+  // upload a whole uniform mid-frame. Cascade zero is redrawn every frame.
+  _warmCharacterMeshes() {
+    const renderer = this.renderer;
+    const { shadows } = this.graph;
+    const variants = new Set(this.director.characters.map(c => c.models));
+    const group = new THREE.Group();
+    for (const { near, far } of variants) {
+      for (const geometry of [near, far]) {
+        const mesh = new THREE.Mesh(geometry, shadows.material);
+        mesh.frustumCulled = false;
+        group.add(mesh);
+      }
+    }
+    const previous = renderer.getRenderTarget();
+    renderer.setRenderTarget(shadows.target, 0);
+    renderer.render(group, this.camera);
+    renderer.setRenderTarget(previous);
   }
 
   _wireCallbacks() {
@@ -492,6 +502,7 @@ export class Game {
     this.director.dispose();
     const [lo, hi] = DIFFICULTY_SKILL[Settings.data.difficulty] ?? DIFFICULTY_SKILL.regular;
     this.director.spawnTeam('B', towers ? POSTS.length : OPPOSITION, [lo, hi]);
+    this._warmCharacterMeshes();
     for (const c of this.director.characters) {
       const idx = this.match.players.size;
       const name = Match.callsign(c.team, idx);
@@ -753,6 +764,7 @@ export class Game {
     this.graph.updateSkyUniforms();
     this.graph.setPointLights(this.combat.activeLights());
 
+    for (const character of this.director.characters) character.selectDetail(this.camera);
     this.graph.render(
       this.camera, this.vmCamera,
       {
@@ -775,6 +787,7 @@ export class Game {
       }
     );
 
+    for (const character of this.director.characters) character.commitPose();
     this._captureRequest?.();
     this._updateHud(this._hudElapsed);
     this._hudElapsed = 0;
@@ -922,7 +935,7 @@ export class Game {
     );
     this.hud.updateCompass(this.player.yaw);
     this.hud.updateCrosshair(
-      w.spread, this.camera.fov * Math.PI / 180, this.graph.height,
+      w.spread, this.camera.fov * Math.PI / 180, window.innerHeight,
       this.player.adsBlend > 0.62 || !this.player.alive || this.weapon.reloading || this.player.sprinting
     );
 
@@ -945,8 +958,8 @@ export class Game {
       if (_proj.z < 1) {
         this.hud.showDamageNumber(
           hit.damage,
-          (_proj.x * 0.5 + 0.5) * this.graph.width,
-          (-_proj.y * 0.5 + 0.5) * this.graph.height,
+          (_proj.x * 0.5 + 0.5) * window.innerWidth,
+          (-_proj.y * 0.5 + 0.5) * window.innerHeight,
           hit.headshot
         );
       }
@@ -956,10 +969,17 @@ export class Game {
 
   // ------------------------------------------------------------- plumbing
 
+  _sizeCanvas() {
+    // Native uses physical display pixels, including on a high-DPI display.
+    // Keep HUD coordinates and the other presets in CSS pixels.
+    const ratio = this.quality.level === 3 ? window.devicePixelRatio : 1;
+    this.renderer.setDrawingBufferSize(window.innerWidth, window.innerHeight, ratio);
+  }
+
   _applyResize() {
     this._resizePending = false;
     const w = window.innerWidth, h = window.innerHeight;
-    this.renderer.setSize(w, h, false);
+    this._sizeCanvas();
     const aspect = w / h;
     // The FOV setting is horizontal, the way players read it; three wants
     // vertical.
@@ -975,7 +995,11 @@ export class Game {
     this._sprintFovApplied = -1;
     this._sprintFov = this._sprintFov ?? 0;
     this._applyAdsZoom(this.player?.adsBlend ?? 0);
-    this.graph.resize(w, h, true);
+    this.graph.resize(this.canvas.width, this.canvas.height);
+    // At two physical samples per CSS pixel the display already resolves
+    // subpixel edges. Avoid an additional four-tap filter over the frame.
+    this.graph.compositePass.uniforms.uSharpen.value =
+      this.renderer.getPixelRatio() >= 2 ? 0 : this.quality.sharpen ?? .32;
   }
 
   /**
@@ -1001,27 +1025,14 @@ export class Game {
     this.onFrame?.(dt, cpuMs);
 
     this._dynCooldown = Math.max(0, this._dynCooldown - dt);
-    if (Settings.data.dynamicResolution && this._frameTimes.length >= 60 && this._dynCooldown === 0) {
-      const target = 1 / 60;
-      const base = this.quality.renderScale;
-      let next = this._dynScale;
-      if (avg > target * 1.25) next = this._dynScale - DYNRES_STEP;
-      else if (avg < target * 0.80) next = this._dynScale + DYNRES_STEP;
-      // The floor is absolute, not a fraction of the level's scale. As a
-      // fraction it scaled with the thing it exists to rescue you from: at
-      // level 10 the base is 2.0, so the safety net sat at 1.2x native and
-      // dynamic resolution could not pull a struggling machine below four
-      // times the pixels of its own display. Picking a high level would have
-      // been unrecoverable.
-      next = THREE.MathUtils.clamp(
-        Math.round(next / DYNRES_STEP) * DYNRES_STEP,
-        Math.min(DYNRES_FLOOR, base), base
-      );
-      if (Math.abs(next - this.graph.renderScale) > 1e-3) {
+    if (Settings.data.dynamicResolution && this._frameTimes.length === 60 && !this._dynCooldown) {
+      const next = chooseScale(this._dynScale, this.quality.renderScale, this._frameTimes);
+      if (next !== this._dynScale) {
+        this._dynCooldown = next < this._dynScale ? 1.2 : 3;
         this._dynScale = next;
-        this.graph.renderScale = next;
-        this.graph.resize(this.graph.width, this.graph.height, true);
-        this._dynCooldown = DYNRES_COOLDOWN;
+        this.graph.setDynamicScale(next);
+      } else {
+        this._dynCooldown = .4;
       }
     }
 
@@ -1041,6 +1052,10 @@ export class Game {
   _applySettings(key) {
     if (key === 'showRadar' || key === '*') {
       this.hud.radar.el.hidden = !Settings.data.showRadar;
+    }
+    if (key === 'dynamicResolution' && !Settings.data.dynamicResolution) {
+      this._dynScale = this.quality.renderScale;
+      this.graph.setDynamicScale(this._dynScale);
     }
     if (key === 'quality' || key === '*') {
       this.quality = Settings.preset;
@@ -1066,9 +1081,6 @@ export class Game {
       this.audio.setVolumes({ master: Settings.data.masterVolume });
     }
     const cp = this.graph.compositePass.uniforms;
-    // Supersampled levels resolve more real detail, so they can carry more
-    // sharpening without it turning into ringing on edges.
-    cp.uSharpen.value = this.quality.sharpen ?? 0.32;
     cp.uGrain.value = Settings.data.filmGrain;
     cp.uChromatic.value = Settings.data.chromaticAberration;
     cp.uVignette.value = Settings.data.vignette;
@@ -1111,6 +1123,7 @@ export class Game {
   dispose() {
     this.loop?.stop();
     this.director.dispose();
+    disposeSharedCharacterGeometry();
     this.combat.dispose();
     this.viewModel.dispose();
     this.world.dispose();

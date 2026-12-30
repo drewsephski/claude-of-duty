@@ -15,7 +15,7 @@ const MODES = [
 ];
 
 export class Loadout {
-  constructor(el, { renderer, audio, deploy, settings, changeMatch }) {
+  constructor(el, { renderer, albedo, audio, deploy, settings, changeMatch }) {
     this.el = el;
     this.audio = audio;
     this.streetWeapon = CARBINE;
@@ -28,7 +28,7 @@ export class Loadout {
     this.images = new Map();
     this.guns.forEach((button, i) => {
       const spec = ARSENAL[i];
-      const image = photograph(renderer, spec.id);
+      const image = photograph(renderer, spec.id, albedo);
       this.images.set(spec, image);
       button.querySelector('canvas').getContext('2d').drawImage(image, 0, 0, 392, 160);
       button.onclick = () => this.choose(spec);

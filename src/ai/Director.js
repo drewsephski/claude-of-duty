@@ -57,7 +57,6 @@ export class Director {
       id, team, variant: this.towers ? 3 : id % 3,
       factory: this.factory,
       bvh: this.bvh,
-      rng,
       prevViewProjection: this.prevViewProjection,
       shadowSystem: this.shadowSystem
     });

@@ -25,6 +25,8 @@ export const AI_STATE = {
   DEAD: 'dead'
 };
 
+const RELOAD_SECONDS = 2.35;
+
 const SKILL = {
   reactionTime: [0.34, 0.16],      // [worst, best] seconds
   aimSpeed: [5.0, 11.0],           // rad/s of turret slew
@@ -65,6 +67,7 @@ export class Agent {
     // ------------------------------------------------------- threat model
     this.target = null;
     this.targetVisible = false;
+    this.lastSeenAim = new THREE.Vector3();
     this.lastSeenPos = new THREE.Vector3();
     this.lastSeenVel = new THREE.Vector3();
     this.lastSeenTime = -999;
@@ -127,6 +130,9 @@ export class Agent {
     this.awareness = 0;
     this.ammo = this.magSize;
     this.reserve = 210;
+    this.reloadTimer = this.fireTimer = this.burstLeft = this.burstCooldown = 0;
+    this.reactionTimer = this.stress = this.trackTime = 0;
+    this.targetVisible = false;
     this.path.length = 0;
     this.hasCover = false;
     this.hasSuspicion = false;
@@ -170,15 +176,19 @@ export class Agent {
       // an agent behind a low wall is not fully invisible.
       _chest.copy(e.position);
       _chest.y = _probe.y - 0.32;
-      const visible = this.canSee(_chest) || this.canSee(_probe);
-      if (!visible) continue;
+      const torsoVisible = this.canSee(_chest);
+      if (!torsoVisible && !this.canSee(_probe)) continue;
 
       const dist = this.controller.position.distanceTo(e.position);
       facingOf(this.aimYaw, _facing);
       _dir.subVectors(e.position, this.controller.position).normalize();
       const centrality = _dir.x * _facing.x + _dir.z * _facing.z;
       const score = 100 - dist * 0.8 + centrality * 24 + (e === this.target ? 18 : 0);
-      if (score > bestScore) { bestScore = score; bestTarget = e; }
+      if (score > bestScore) {
+        bestScore = score;
+        bestTarget = e;
+        this.lastSeenAim.copy(torsoVisible ? _chest : _probe);
+      }
     }
 
     if (bestTarget) {
@@ -240,6 +250,7 @@ export class Agent {
     if (info?.source && info.source.alive) {
       this.target = info.source;
       this.lastSeenPos.copy(info.source.position);
+      this.lastSeenAim.copy(this.lastSeenPos);
       this.lastSeenTime = 0;
     }
     // Take cover if hurt badly and not already behind something.
@@ -332,7 +343,8 @@ export class Agent {
       yaw: this.aimYaw,
       pitch: this.aimPitch,
       stance: this.stance,
-      aiming: this.aiming
+      aiming: this.aiming && !this.reloadTimer,
+      reloadPhase: this.reloadTimer ? 1 - this.reloadTimer / RELOAD_SECONDS : -1
     });
   }
 
@@ -347,12 +359,19 @@ export class Agent {
 
   _think(dt, ctx) {
     const engaged = this.target && this.awareness > 0.5;
-    const reloadNeeded = this.ammo <= 0 && this.reloadTimer <= 0;
-
-    if (reloadNeeded && this.state !== AI_STATE.RELOAD) {
-      this._setState(AI_STATE.RELOAD);
-      this.reloadTimer = 2.35;
-      this.onReload?.(this);
+    // Taking cover or reacting to damage can change the tactical state
+    // mid-reload. The weapon and its animation share an independent clock.
+    if (this.reloadTimer > 0) {
+      this.reloadTimer = Math.max(0, this.reloadTimer - dt);
+      if (!this.reloadTimer) {
+        this.ammo = Math.min(this.magSize, this.reserve);
+        this.reserve -= this.ammo;
+        if (this.state === AI_STATE.RELOAD) {
+          this._setState(this.target ? AI_STATE.ENGAGE : AI_STATE.PATROL);
+        }
+      }
+    } else if (!this.ammo) {
+      this._startReload();
     }
 
     switch (this.state) {
@@ -484,18 +503,11 @@ export class Agent {
 
       case AI_STATE.RELOAD: {
         this.aiming = false;
-        this.reloadTimer -= dt;
         // Reloading in the open is a mistake; back into cover while doing it.
         if (this.target && this.targetVisible && !this.hasCover && this.stateTime < 0.3) {
           const threat = this.target.position;
           const found = this.nav.findCover(this.controller.position, threat, 12, this.rng, _dest);
           if (found) { this.coverPoint.copy(found); this.hasCover = true; this._repath(found); }
-        }
-        if (this.reloadTimer <= 0) {
-          const take = Math.min(this.magSize, this.reserve);
-          this.ammo = take;
-          this.reserve -= take;
-          this._setState(this.target ? AI_STATE.ENGAGE : AI_STATE.PATROL);
         }
         break;
       }
@@ -659,15 +671,14 @@ export class Agent {
       // Lead the target using the last observed velocity. Agents overestimate
       // lead slightly at low skill, which is exactly what humans do.
       const leadTime = this.controller.position.distanceTo(this.lastSeenPos) / 780;
-      _aimPoint.copy(this.targetVisible ? this.target.position : this.lastSeenPos)
-        .addScaledVector(this.lastSeenVel, leadTime * (1.4 - s * 0.5));
-      _aimPoint.y += this.targetVisible ? 1.28 : 1.1;
-
-      _eye.copy(this.controller.position);
-      _eye.y += this.stance === 'crouch' ? 1.15 : 1.55;
-      _dir.subVectors(_aimPoint, _eye);
-      const dist = _dir.length();
-      _dir.multiplyScalar(1 / dist);
+      // Player positions are capsule centres, NPC positions are feet.
+      // Track the actual visible point from the last sight check.
+      _aimPoint.copy(this.lastSeenAim);
+      const lead = leadTime * (1.4 - s * .5);
+      _aimPoint.x += this.lastSeenVel.x * lead;
+      _aimPoint.z += this.lastSeenVel.z * lead;
+      this.character.rig.getMuzzle(_eye, _dir);
+      _dir.subVectors(_aimPoint, _eye).normalize();
 
       wantYaw = yawTo(_dir.x, _dir.z);
       wantPitch = Math.asin(THREE.MathUtils.clamp(_dir.y, -1, 1));
@@ -698,7 +709,7 @@ export class Agent {
     // ------------------------------------------------------------- firing
     this.fireTimer -= dt;
     this.burstCooldown -= dt;
-    if (this.state === AI_STATE.RELOAD || this.ammo <= 0) return;
+    if (this.reloadTimer || !this.ammo || !this.aiming || this.character.rig.aimBlend < .78) return;
     if (!this.target || !this.targetVisible) { this.burstLeft = 0; return; }
     if (this.awareness < 0.62) return;
 
@@ -749,12 +760,15 @@ export class Agent {
     _fireDir.normalize();
 
     this.onFire?.(_muzzle, _fireDir, this);
-    if (this.ammo <= 0) {
-      this._setState(AI_STATE.RELOAD);
-      this.reloadTimer = 2.35;
-      this.onReload?.(this);
-    }
+    if (!this.ammo) this._startReload();
     void ctx;
+  }
+
+  _startReload() {
+    if (this.reloadTimer || !this.reserve) return;
+    this._setState(AI_STATE.RELOAD);
+    this.reloadTimer = RELOAD_SECONDS;
+    this.onReload?.(this);
   }
 
   /** Do not shoot through friends. */

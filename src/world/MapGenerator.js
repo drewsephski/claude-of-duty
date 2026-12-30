@@ -67,14 +67,17 @@ export function groundHeightAt(x, z) {
   return y;
 }
 
+// Negative layer values encode continuous sand coverage. Blending array
+// indices would sample unrelated materials between adjacent grid points.
 function groundLayerAt(x, z) {
   const ax = Math.abs(x);
-  const sand = fbm2(x * 0.06 + 3, z * 0.06 - 7, 3, 0.6);
-  if (ax < 7.2) return sand > 0.66 ? LAYER.SAND : LAYER.ASPHALT;
-  if (ax < 10.3) return LAYER.CONCRETE;
-  if (z > MAP.plaza.z0 && z < MAP.plaza.z1 && ax < 20) return sand > 0.58 ? LAYER.SAND : LAYER.CONCRETE;
-  if (ax > 23.4 && ax < 29.2) return sand > 0.6 ? LAYER.SAND : LAYER.ASPHALT;
-  return sand > 0.48 ? LAYER.SAND : LAYER.GRAVEL;
+  const sand = fbm2(x * .06 + 3, z * .06 - 7, 3, .6);
+  let threshold = .48;
+  if (ax < 7.2) threshold = .66;
+  else if (ax < 10.3) threshold = .78;
+  else if (z > MAP.plaza.z0 && z < MAP.plaza.z1 && ax < 20) threshold = .58;
+  else if (ax > 23.4 && ax < 29.2) threshold = .6;
+  return -1 - smoothstep(threshold - .09, threshold + .09, sand);
 }
 
 /**
@@ -150,8 +153,11 @@ export class MapGenerator {
 
     const ground = new GeometryBuilder(soup, 'ground');
     const structure = new GeometryBuilder(soup, 'structure');
-    const detail = new GeometryBuilder(null, 'detail');
+    const detail = new GeometryBuilder(null, 'perimeter');
+    const blocks = new Map();
     const props = new GeometryBuilder(soup, 'props');
+    const market = new GeometryBuilder(soup, 'market');
+    const plaza = new GeometryBuilder(soup, 'plaza');
     const clutter = new GeometryBuilder(null, 'clutter');
 
     const cloth = [];
@@ -166,6 +172,9 @@ export class MapGenerator {
       uvScale: 0.5, wear: 0.7, collide: true, surface: SURFACE.CONCRETE,
       layerFn: groundLayerAt, tintFn: groundTintAt
     });
+    // Reuse the building and street hulls for distant, low-resolution sun
+    // cascades. Exclude terrain and the invisible ceiling over the map.
+    const buildingStart = soup.count;
 
     // ------------------------------------------------------------- buildings
     const rowRng = rng.fork(11);
@@ -201,9 +210,13 @@ export class MapGenerator {
         const wantHollow = band.inner && hollowBudget > 0 && rowRng.bool(0.34) && (lz1 - lz0) > 9;
         if (wantHollow) hollowBudget--;
 
+        // Keep adjacent facades together, but let each camera (including the
+        // sun cascades) discard the blocks outside its own frustum.
+        const block = band.sign + ':' + Math.floor((lz0 + lz1) / 64);
+        if (!blocks.has(block)) blocks.set(block, new GeometryBuilder(null, 'block-' + block));
         const b = generateBuilding({
           builder: structure,
-          detail,
+          detail: blocks.get(block),
           rng: rowRng,
           lot,
           openSides,
@@ -224,7 +237,9 @@ export class MapGenerator {
     }
 
     // ---------------------------------------------------- perimeter enclosure
+    const buildingEnd = soup.count;
     this._buildBoundary(structure, detail, rng.fork(21));
+    const propStart = soup.count;
 
     // ------------------------------------------------------------ plaza arch
     Props.monumentalArch(structure, 0, groundHeightAt(0, MAP.archZ), MAP.archZ, 0, rng.fork(33), 11.5, 8.8);
@@ -234,9 +249,9 @@ export class MapGenerator {
     );
 
     // ------------------------------------------------------- street dressing
-    this._dressStreet(props, clutter, cloth, cables, coverPoints, ambientEmitters, rng.fork(41), buildings);
+    this._dressStreet(props, market, clutter, cloth, cables, coverPoints, ambientEmitters, rng.fork(41), buildings);
     this._dressAlleys(props, clutter, cloth, coverPoints, rng.fork(53));
-    this._dressPlaza(props, clutter, cloth, coverPoints, rng.fork(67));
+    this._dressPlaza(plaza, clutter, cloth, coverPoints, rng.fork(67));
     this._scatterGround(clutter, rng.fork(79));
     this._stringCables(cables, cloth, rng.fork(83), buildings);
 
@@ -258,7 +273,8 @@ export class MapGenerator {
 
     return {
       soup,
-      batches: [ground, structure, detail, props, clutter].filter((b) => !b.isEmpty()),
+      shadowRanges: [[buildingStart, buildingEnd], [propStart, soup.count]],
+      batches: [ground, structure, detail, ...blocks.values(), props, market, plaza, clutter].filter((b) => !b.isEmpty()),
       cloth, cables, coverPoints, buildings, interiors, ambientEmitters,
       spawns: { A: spawnsA, B: spawnsB },
       bounds: new THREE.Box3(
@@ -370,7 +386,7 @@ export class MapGenerator {
   }
 
   /** Market street: stalls, awnings, barriers, vehicles, lamps, cover rhythm. */
-  _dressStreet(props, clutter, cloth, cables, cover, emitters, rng, buildings) {
+  _dressStreet(props, market, clutter, cloth, cables, cover, emitters, rng, buildings) {
     const [laneZ0, laneZ1] = MAP.marketLane;
 
     // covered market lane: stalls under a run of awnings on both sides
@@ -380,7 +396,7 @@ export class MapGenerator {
         const gap = rng.range(3.0, 4.6);
         const x = sign * rng.range(4.4, 6.3);
         const y = groundHeightAt(x, z);
-        const stall = Props.marketStall(props, cloth, x, y, z, sign > 0 ? Math.PI * 0.5 : -Math.PI * 0.5, rng,
+        const stall = Props.marketStall(market, cloth, x, y, z, sign > 0 ? Math.PI * 0.5 : -Math.PI * 0.5, rng,
           rng.range(2.3, 3.2), rng.range(1.5, 2.1));
         cover.push({ x: stall.x, z: stall.z, type: 'stall', height: 1.0 });
         z += gap;

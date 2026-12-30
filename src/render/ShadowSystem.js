@@ -1,3 +1,4 @@
+import { BONE_COUNT } from '../game/CharacterGeometry.js';
 import * as THREE from 'three';
 
 const SHADOW_VERT = /* glsl */`
@@ -15,11 +16,16 @@ const SHADOW_SKINNED_VERT = /* glsl */`
 precision highp float;
 in vec3 position;
 in float aBone;
+in vec2 aBlend;
 uniform mat4 viewMatrix;
 uniform mat4 projectionMatrix;
-uniform mat4 uBones[16];
+uniform mat4 uBones[${BONE_COUNT}];
 void main(){
-  gl_Position = projectionMatrix * viewMatrix * uBones[int(aBone + 0.5)] * vec4(position, 1.0);
+  vec4 wp = uBones[int(aBone)] * vec4(position, 1.);
+  if (aBlend.y / 255. > 0.) {
+    wp = mix(wp, uBones[int(aBlend.x)] * vec4(position, 1.), aBlend.y / 255.);
+  }
+  gl_Position = projectionMatrix * viewMatrix * wp;
 }
 `;
 
@@ -74,27 +80,17 @@ export class ShadowSystem {
       this.matrices.push(new THREE.Matrix4());
     }
     this.splits = new THREE.Vector4();
-    this._lastSnap = [];
-    for (let i = 0; i < cascades; i++) this._lastSnap.push(new THREE.Vector3());
+    this._frame = 0;
+    this._previousEye = new THREE.Vector3();
+    this._previousRotation = new THREE.Quaternion();
+    this._previousSun = new THREE.Vector3();
 
-    // Dedicated tiny cascade covering only the first-person weapon, so the
-    // viewmodel self-shadows without projecting a giant gun onto the street.
-    this.viewmodelTarget = new THREE.WebGLRenderTarget(1024, 1024, {
-      format: THREE.RedFormat,
-      type: THREE.HalfFloatType,
-      minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter,
-      depthBuffer: true
-    });
-    this.viewmodelCamera = new THREE.OrthographicCamera(-0.6, 0.6, 0.6, -0.6, 0.05, 6);
-    this.viewmodelCamera.matrixAutoUpdate = false;
-    this.viewmodelMatrix = new THREE.Matrix4();
   }
 
   setResolution(res) {
     if (res === this.resolution) return;
     this.resolution = res;
-    this.target.setSize(res, res, this.cascadeCount);
+    this.target.setSize(res, res, this.cameras.length);
     this._frame = 0;
   }
 
@@ -113,26 +109,34 @@ export class ShadowSystem {
     return out;
   }
 
-  /**
-   * Which cascades get refitted and re-rendered this frame.
-   *
-   * The two near cascades carry the player, the weapon's ground shadow and
-   * every fight at talking distance; they update every frame. The far pair
-   * covers the last eighty metres of street, where a shadow map one frame
-   * stale is beneath noticing — texel snapping means a small camera move
-   * usually changes nothing there anyway. Alternating them saves a quarter of
-   * the shadow pass, which renders the whole scene once per cascade, and is
-   * consistently the most expensive line in the frame.
-   */
+  // Keep close contact shadows live. Alternate the middle cascade with
+  // one far cascade. Camera cuts and lighting changes invalidate all layers.
   _refreshes(c) {
-    // Until every layer has been drawn at least once, or after the target was
-    // reallocated, there is no "last frame's map" to coast on.
-    if (this._frame < 3 || c < 2) return true;
-    return (this._frame & 1) === (c & 1);
+    if (this._refreshAll || c === 0) return true;
+    // Offset the more distant updates from the half-rate cloud march.
+    const compact = this.resolution <= 1024;
+    if (compact && !(this._frame & 1)) return false;
+    const frame = compact ? this._frame >> 1 : this._frame;
+    if (c === 1) return (frame & 1) === 0;
+    return (frame & 1) === 1 && (frame >> 1) % (this.cascadeCount - 2) === c - 2;
   }
 
   update(camera, sunDirection) {
-    this._frame = (this._frame | 0) + 1;
+    this._frame++;
+    this._refreshAll = this._frame <= 2
+      || this._previousEye.distanceToSquared(camera.position) > 1
+      || Math.abs(this._previousRotation.dot(camera.quaternion)) < .999
+      || this._previousSun.distanceToSquared(sunDirection) > .0001
+      || Math.abs(this._previousFov - camera.fov) > 2 || this._previousAspect !== camera.aspect
+      || this._previousCount !== this.cascadeCount;
+    this._previousEye.copy(camera.position);
+    this._previousRotation.copy(camera.quaternion);
+    this._previousSun.copy(sunDirection);
+    // Small sprint and recoil FOV changes can use the normal rotation.
+    // Accumulate them so zoom transitions still invalidate all layers.
+    if (this._refreshAll) this._previousFov = camera.fov;
+    this._previousAspect = camera.aspect;
+    this._previousCount = this.cascadeCount;
     const splits = this.computeSplits(camera.near, this.maxDistance);
     const invView = camera.matrixWorld;
     const tanHalfV = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
@@ -223,17 +227,17 @@ export class ShadowSystem {
   _swapIn(scene) {
     this._swapped.length = 0;
     scene.traverse((o) => {
-      if (!o.isMesh || !o.visible) return;
-      if (o.userData.noShadow) { this._swapped.push([o, o.material, true]); o.visible = false; return; }
-      this._swapped.push([o, o.material, false]);
+      if (!o.isMesh || (!o.visible && !o.userData.farShadow)) return;
+      if (o.userData.noShadow) { this._swapped.push([o, o.material]); o.visible = false; return; }
+      this._swapped.push([o, o.material]);
       o.material = o.userData.shadowMaterial || this.material;
     });
   }
 
   _swapOut() {
-    for (const [mesh, mat, hidden] of this._swapped) {
+    for (const [mesh, mat] of this._swapped) {
       mesh.material = mat;
-      if (hidden) mesh.visible = true;
+      mesh.visible = !mesh.userData.farShadow;
     }
     this._swapped.length = 0;
   }
@@ -243,11 +247,18 @@ export class ShadowSystem {
     const prevTarget = renderer.getRenderTarget();
     const prevAutoClear = renderer.autoClear;
     this._swapIn(scene);
-    renderer.autoClear = true;
+    renderer.autoClear = false;
     renderer.setClearColor(0xffffff, 1);
 
     for (let c = 0; c < this.cascadeCount; c++) {
       if (!this._refreshes(c)) continue;
+      // Once small fittings are below a texel, draw the district hull in
+      // their place. Dynamic characters and cloth still cast real shadows.
+      const coarse = c > 0 && (this.resolution <= 1024 || this.cameras[c].right * 2 / this.resolution > .035);
+      for (const [mesh] of this._swapped) {
+        if (mesh.userData.nearShadow) mesh.visible = !coarse;
+        if (mesh.userData.farShadow) mesh.visible = coarse;
+      }
       renderer.setRenderTarget(this.target, c);
       renderer.clear(true, true, false);
       renderer.render(scene, this.cameras[c]);
@@ -259,38 +270,8 @@ export class ShadowSystem {
     void sunDirection;
   }
 
-  /** Weapon-only cascade fitted around the viewmodel bounds. */
-  renderViewmodel(scene, sunDirection, center) {
-    const renderer = this.renderer;
-    _lightDir.copy(sunDirection).normalize();
-    _up.set(0, 1, 0);
-    if (Math.abs(_lightDir.dot(_up)) > 0.98) _up.set(1, 0, 0);
-    _eye.copy(center).addScaledVector(_lightDir, 2.0);
-    _m.lookAt(_eye, center, _up);
-    const cam = this.viewmodelCamera;
-    cam.position.copy(_eye);
-    cam.quaternion.setFromRotationMatrix(_m);
-    cam.updateMatrix();
-    cam.matrixWorld.copy(cam.matrix);
-    cam.matrixWorldInverse.copy(cam.matrixWorld).invert();
-    cam.updateProjectionMatrix();
-    this.viewmodelMatrix.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
-
-    const prevTarget = renderer.getRenderTarget();
-    // The viewmodel root is a Group, and `overrideMaterial` is only honoured on
-    // a Scene, so the depth material is swapped in per mesh here too.
-    this._swapIn(scene);
-    renderer.setClearColor(0xffffff, 1);
-    renderer.setRenderTarget(this.viewmodelTarget);
-    renderer.clear(true, true, false);
-    renderer.render(scene, cam);
-    this._swapOut();
-    renderer.setRenderTarget(prevTarget);
-  }
-
   dispose() {
     this.target.dispose();
-    this.viewmodelTarget.dispose();
     this.material.dispose();
   }
 }

@@ -1,3 +1,4 @@
+import { addModel } from '../assets/FieldModels.js';
 import * as THREE from 'three';
 import { LAYER } from './MaterialLibrary.js';
 import { SURFACE } from '../physics/BVH.js';
@@ -19,10 +20,11 @@ const BARREL_TINTS = [[0.35, 0.45, 0.52], [0.62, 0.35, 0.24], [0.55, 0.56, 0.52]
 export function jerseyBarrier(b, x, y, z, rotY, rng, len = 2.4) {
   const tint = [0.92 + rng.range(-0.06, 0.06), 0.90, 0.87];
   const wear = rng.range(0.5, 0.95);
-  const o = { rotY, layer: LAYER.CONCRETE, tint, wear, uvScale: 0.55 };
-  b.addBox(x, y + 0.16, z, len, 0.32, 0.62, { ...o, collide: true, surface: SURFACE.CONCRETE });
-  b.addBox(x, y + 0.52, z, len, 0.42, 0.40, { ...o, collide: true, surface: SURFACE.CONCRETE });
-  b.addBox(x, y + 0.86, z, len, 0.28, 0.28, { ...o, collide: true, surface: SURFACE.CONCRETE });
+  addModel(b, 'barrier', LAYER.BARRIER, [x, y + .5, z], [len, 1, .62], rotY,
+    tint.map(t => t * (1.3 - wear * .35)));
+  b.addCollisionBox(x, y + .16, z, len, .32, .62, SURFACE.CONCRETE, rotY);
+  b.addCollisionBox(x, y + .52, z, len, .42, .40, SURFACE.CONCRETE, rotY);
+  b.addCollisionBox(x, y + .86, z, len, .28, .28, SURFACE.CONCRETE, rotY);
   // chipped corner + lift hook
   if (rng.bool(0.5)) {
     b.addBox(x + Math.cos(rotY) * len * 0.42, y + 1.0, z - Math.sin(rotY) * len * 0.42, 0.1, 0.1, 0.1, {
@@ -34,33 +36,26 @@ export function jerseyBarrier(b, x, y, z, rotY, rng, len = 2.4) {
 
 /** Stacked sandbag position. */
 export function sandbagWall(b, x, y, z, rotY, rng, length = 2.2, rows = 3) {
-  const cos = Math.cos(rotY), sin = Math.sin(rotY);
-  const bagW = 0.46, bagH = 0.24, bagD = 0.32;
-  const perRow = Math.max(2, Math.round(length / bagW));
-  for (let r = 0; r < rows; r++) {
-    const offset = (r % 2) * bagW * 0.5;
-    const count = perRow - (r % 2);
-    for (let i = 0; i < count; i++) {
-      const t = (i - (count - 1) * 0.5) * bagW + offset;
-      const px = x + cos * t;
-      const pz = z - sin * t;
-      const jitter = rng.range(-0.03, 0.03);
-      b.addBlob(px + jitter, y + bagH * 0.5 + r * (bagH * 0.86), pz + jitter,
-        bagW * 0.52, bagH * 0.6, bagD * 0.55, 7, 4, {
-        layer: LAYER.SANDBAG,
-        tint: [0.92 + rng.range(-0.12, 0.08), 0.88 + rng.range(-0.1, 0.06), 0.78 + rng.range(-0.1, 0.1)],
-        wear: rng.range(0.5, 0.95), uvScale: 1.1
-      });
-    }
-  }
-  b.addCollisionBox(x, y + rows * bagH * 0.43, z, length, rows * bagH * 0.86, bagD, SURFACE.SANDBAG, rotY);
-  return { x, z, height: rows * bagH * 0.86, cover: 'low' };
+  const height = rows * .24 * .86;
+  const tint = rng.pick([[1, 1, 1], [.88, .85, .72], [.81, .83, .71]]);
+  addModel(b, 'bags', LAYER.BAGS, [x, y + height / 2, z], [length, height, .39], rotY, tint);
+  b.addCollisionBox(x, y + height / 2, z, length, height, .35, SURFACE.SANDBAG, rotY);
+  return { x, z, height, cover: 'low' };
 }
 
-/** Market stall: timber frame, fabric roof, table, produce trays and crates. */
+/** Alternate enclosed booths and open pottery tables under wind-driven canvas. */
 export function marketStall(b, cloth, x, y, z, rotY, rng, w = 2.6, d = 1.8) {
   const cos = Math.cos(rotY), sin = Math.sin(rotY);
   const postH = rng.range(2.1, 2.45);
+  // Local +Z faces customers in the centre of the lane.
+  if (rng.bool(.47)) {
+    const tint = rng.pick(FABRIC_TINTS);
+    addModel(b, 'stall', LAYER.STALL, [x, y + postH / 2, z], [w, postH, d], rotY + Math.PI, tint);
+    b.addCollisionBox(x, y + .46, z, w * .91, .92, d * .76, SURFACE.WOOD, rotY);
+    const back = .39 * d;
+    b.addCollisionBox(x + sin * back, y + postH / 2, z + cos * back, w * .9, postH, .09, SURFACE.WOOD, rotY);
+    return { x, z, height: postH, cover: 'low' };
+  }
   const metal = rng.bool(0.4);
   const postLayer = metal ? LAYER.METAL_PAINTED : LAYER.WOOD;
   const postTint = metal ? [0.55, 0.56, 0.54] : rng.pick(WOOD_TINTS);
@@ -74,9 +69,11 @@ export function marketStall(b, cloth, x, y, z, rotY, rng, w = 2.6, d = 1.8) {
       rotY, layer: postLayer, tint: postTint, wear, uvScale: 2.0, collide: true, surface: metal ? SURFACE.METAL : SURFACE.WOOD
     });
   }
-  // top rails
-  b.addBox(x, y + postH, z, w + 0.1, 0.08, 0.08, { rotY, layer: postLayer, tint: postTint, wear, uvScale: 2.0 });
-  b.addBox(x, y + postH, z, 0.08, 0.08, d + 0.1, { rotY, layer: postLayer, tint: postTint, wear, uvScale: 2.0 });
+  const rail = { rotY, layer: postLayer, tint: postTint, wear, uvScale: 2 };
+  for (const side of [-.5, .5]) {
+    b.addBox(x + d * sin * side, y + postH, z + d * cos * side, w + .1, .08, .08, rail);
+    b.addBox(x + w * cos * side, y + postH, z - w * sin * side, .08, .08, d + .1, rail);
+  }
 
   // fabric roof registered as an animated cloth patch
   const fabricTint = rng.pick(FABRIC_TINTS);
@@ -92,76 +89,9 @@ export function marketStall(b, cloth, x, y, z, rotY, rng, w = 2.6, d = 1.8) {
     phase: rng.range(0, 6.28)
   });
 
-  // table
-  const tableH = rng.range(0.78, 0.92);
-  b.addBox(x, y + tableH, z, w * 0.92, 0.07, d * 0.7, {
-    rotY, layer: LAYER.WOOD, tint: rng.pick(WOOD_TINTS), wear: 0.8, uvScale: 1.2,
-    collide: true, surface: SURFACE.WOOD
-  });
-  b.addBox(x, y + tableH * 0.5, z, w * 0.9, 0.05, 0.05, { rotY, layer: LAYER.WOOD, tint: postTint, wear: 0.8, uvScale: 2 });
-
-  // Goods on the table.
-  //
-  // Two to five items scattered anywhere on the counter left most of a
-  // three-metre bench bare, and a market where nothing is for sale is the
-  // loudest placeholder signal a shot can carry. The count now scales with the
-  // counter and the positions are spread along it in slots rather than drawn
-  // independently, so goods cannot clump at one end and leave the rest empty.
-  const items = Math.max(4, Math.round(w * rng.range(2.0, 2.8)));
-  for (let i = 0; i < items; i++) {
-    const slot = (i + rng.range(0.15, 0.85)) / items;
-    const lx = (slot - 0.5) * w * 0.86;
-    const lz = rng.range(-d * 0.26, d * 0.26);
-    const px = x + lx * cos + lz * sin;
-    const pz = z - lx * sin + lz * cos;
-    const kind = rng.next();
-    if (kind < 0.4) {
-      b.addBox(px, y + tableH + 0.09, pz, rng.range(0.34, 0.5), 0.12, rng.range(0.24, 0.36), {
-        rotY: rotY + rng.range(-0.3, 0.3), layer: LAYER.WOOD, tint: rng.pick(WOOD_TINTS), wear: 0.85, uvScale: 1.6
-      });
-      // produce-like mound
-      b.addBlob(px, y + tableH + 0.17, pz, 0.16, 0.06, 0.12, 8, 4, {
-        layer: LAYER.SAND, tint: rng.pick([[1.0, 0.82, 0.42], [0.85, 0.35, 0.28], [0.6, 0.72, 0.35], [0.9, 0.68, 0.3]]),
-        wear: 0.4, uvScale: 2
-      });
-    } else if (kind < 0.7) {
-      b.addCylinder(px, y + tableH + 0.04, pz, 0.16, 0.20, 0.22, 9, {
-        layer: LAYER.WOOD, tint: rng.pick(WOOD_TINTS), wear: 0.85, uvScale: 1.8
-      });
-    } else {
-      b.addBlob(px, y + tableH + 0.16, pz, 0.19, 0.16, 0.15, 8, 5, {
-        layer: LAYER.SANDBAG, tint: [0.9, 0.85, 0.72], wear: 0.8, uvScale: 1.4
-      });
-    }
-  }
-
-  // Goods hung off the top rail. A stall is as much vertical as horizontal,
-  // and this is what fills the empty band between the counter and the awning
-  // that otherwise reads as a hollow void on posts.
-  const hung = rng.int(2, 5);
-  for (let i = 0; i < hung; i++) {
-    const lx = ((i + rng.range(0.2, 0.8)) / hung - 0.5) * w * 0.9;
-    const lz = -d * 0.5 + 0.06;
-    const px = x + lx * cos + lz * sin;
-    const pz = z - lx * sin + lz * cos;
-    const len = rng.range(0.28, 0.62);
-    // the cord it hangs from
-    b.addCylinder(px, y + postH - len * 0.5, pz, 0.008, 0.008, len, 4, {
-      layer: LAYER.WOOD, tint: [0.42, 0.38, 0.32], wear: 0.9, uvScale: 4, caps: false
-    });
-    if (rng.bool(0.55)) {
-      // a bundle of cloth or dried goods
-      b.addBlob(px, y + postH - len - 0.11, pz, 0.10, 0.14, 0.09, 7, 4, {
-        layer: LAYER.FABRIC, tint: rng.pick(FABRIC_TINTS), wear: 0.7, uvScale: 3
-      });
-    } else {
-      // a pot or lantern
-      b.addCylinder(px, y + postH - len - 0.09, pz, 0.07, 0.055, 0.16, 8, {
-        layer: LAYER.METAL_PAINTED, tint: rng.pick([[0.72, 0.58, 0.28], [0.55, 0.53, 0.5], [0.35, 0.3, 0.26]]),
-        wear: 0.75, uvScale: 2.5
-      });
-    }
-  }
+  const h = rng.range(1.06, 1.28);
+  addModel(b, 'pottery', LAYER.POTTERY, [x, y + h / 2, z], [w * .91, h, d * .8], rotY + Math.PI);
+  b.addCollisionBox(x, y + h * .36, z, w * .86, h * .72, d * .7, SURFACE.WOOD, rotY);
 
   // crates stacked at one leg
   if (rng.bool(0.6)) {
@@ -181,15 +111,12 @@ export function crateStack(b, x, y, z, rotY, rng, count = 2) {
     const h = s * rng.range(0.7, 1.0);
     const jx = rng.range(-0.08, 0.08) * i;
     const jz = rng.range(-0.08, 0.08) * i;
-    b.addBox(x + jx, cy + h * 0.5, z + jz, s, h, s * rng.range(0.85, 1.15), {
-      rotY: rotY + rng.range(-0.25, 0.25) * i,
-      layer: LAYER.WOOD, tint: rng.pick(WOOD_TINTS), wear: rng.range(0.6, 0.95), uvScale: 1.5,
-      collide: true, surface: SURFACE.WOOD
-    });
-    // slat detail
-    b.addBox(x + jx, cy + h * 0.5, z + jz, s + 0.02, 0.04, s * 1.16 + 0.02, {
-      rotY, layer: LAYER.WOOD, tint: [0.6, 0.5, 0.38], wear: 0.9, uvScale: 2.2
-    });
+    const depth = s * rng.range(.85, 1.15);
+    const angle = rotY + rng.range(-.25, .25) * i;
+    const wood = rng.pick(WOOD_TINTS), sun = rng.range(.6, .95);
+    addModel(b, 'crate', LAYER.CRATE, [x + jx, cy + h / 2, z + jz], [s, h, depth], angle,
+      wood.map(t => t + sun * .42));
+    b.addCollisionBox(x + jx, cy + h / 2, z + jz, s, h, depth, SURFACE.WOOD, angle);
     cy += h;
   }
   return { x, z, height: cy - y, cover: 'low' };
@@ -199,52 +126,32 @@ export function metalDrum(b, x, y, z, rng, rotY = 0) {
   const r = 0.29, h = 0.88;
   const tint = rng.pick(BARREL_TINTS);
   const rust = rng.bool(0.45);
-  b.addCylinder(x, y, z, r, r, h, 14, {
-    layer: rust ? LAYER.METAL_RUST : LAYER.METAL_PAINTED, tint, wear: rng.range(0.6, 0.95), uvScale: 1.0,
-    collide: true, surface: SURFACE.METAL, rotY
-  });
-  for (const rib of [0.22, 0.5, 0.78]) {
-    b.addCylinder(x, y + h * rib, z, r + 0.02, r + 0.02, 0.05, 14, {
-      layer: LAYER.METAL_RUST, tint: [tint[0] * 0.8, tint[1] * 0.8, tint[2] * 0.8], wear: 0.9, uvScale: 2, caps: false, rotY
-    });
-  }
+  const patina = rng.range(.6, .95);
+  addModel(b, 'drum', LAYER.DRUM, [x, y + h / 2, z], [r * 2, h, r * 2], rotY,
+    [rust ? 1.6 : tint[0] * 2, tint[1] * 1.8, tint[2] + patina * .4]);
+  b.addCollisionBox(x, y + h / 2, z, r * 1.84, h, r * 1.84, SURFACE.METAL);
   return { x, z, height: h, cover: 'low' };
 }
 
 export function propaneCylinder(b, x, y, z, rng) {
-  const r = 0.17, h = 0.62;
-  b.addCylinder(x, y, z, r, r, h, 12, {
-    layer: LAYER.METAL_PAINTED, tint: rng.pick([[0.85, 0.72, 0.3], [0.75, 0.3, 0.25], [0.6, 0.62, 0.6]]),
-    wear: rng.range(0.5, 0.9), uvScale: 1.4, collide: true, surface: SURFACE.METAL
-  });
-  b.addCylinder(x, y + h, z, 0.06, 0.05, 0.1, 8, { layer: LAYER.METAL_RUST, tint: [0.6, 0.6, 0.6], wear: 0.9, uvScale: 3 });
+  const h = .72;
+  addModel(b, 'propane', LAYER.PROPANE, [x, y + h / 2, z], [.34, h, .34], rng.range(0, 6.28));
+  b.addCollisionBox(x, y + .31, z, .34, .62, .34, SURFACE.METAL);
   return { x, z, height: h };
 }
 
 export function tireStack(b, x, y, z, rng, count = 3) {
-  for (let i = 0; i < count; i++) {
-    b.addCylinder(x + rng.range(-0.05, 0.05), y + i * 0.2, z + rng.range(-0.05, 0.05), 0.34, 0.34, 0.19, 12, {
-      layer: LAYER.POLYMER, tint: [0.55, 0.55, 0.57], wear: 0.8, uvScale: 1.6, caps: false, rotY: rng.range(0, 3.14)
-    });
-    b.addCylinder(x, y + i * 0.2 + 0.01, z, 0.19, 0.19, 0.17, 10, {
-      layer: LAYER.POLYMER, tint: [0.4, 0.4, 0.42], wear: 0.7, uvScale: 2, caps: true
-    });
-  }
-  b.addCollisionBox(x, y + count * 0.1, z, 0.68, count * 0.2, 0.68, SURFACE.RUBBER);
-  return { x, z, height: count * 0.2 };
+  const h = count * .2;
+  addModel(b, 'tyres', LAYER.TYRES, [x, y + h / 2, z], [.88, h, .66], rng.range(0, 6.28));
+  b.addCollisionBox(x, y + h / 2, z, .68, h, .68, SURFACE.RUBBER);
+  return { x, z, height: h };
 }
 
 export function palletStack(b, x, y, z, rotY, rng) {
   const n = rng.int(1, 4);
   for (let i = 0; i < n; i++) {
-    const py = y + i * 0.15;
-    b.addBox(x, py + 0.03, z, 1.15, 0.055, 0.9, { rotY, layer: LAYER.WOOD, tint: rng.pick(WOOD_TINTS), wear: 0.9, uvScale: 1.6 });
-    for (let k = 0; k < 3; k++) {
-      b.addBox(x + (k - 1) * 0.42 * Math.cos(rotY), py + 0.09, z - (k - 1) * 0.42 * Math.sin(rotY), 0.12, 0.075, 0.9, {
-        rotY, layer: LAYER.WOOD, tint: [0.62, 0.52, 0.4], wear: 0.9, uvScale: 2
-      });
-    }
-    b.addBox(x, py + 0.14, z, 1.15, 0.05, 0.9, { rotY, layer: LAYER.WOOD, tint: rng.pick(WOOD_TINTS), wear: 0.9, uvScale: 1.6 });
+    addModel(b, 'pallet', LAYER.PALLET, [x, y + i * .15 + .075, z],
+      [1.15, .15, .9], rotY + rng.range(-.07, .07), rng.pick(WOOD_TINTS));
   }
   b.addCollisionBox(x, y + n * 0.075, z, 1.15, n * 0.15, 0.9, SURFACE.WOOD, rotY);
   return { x, z, height: n * 0.15 };
@@ -268,62 +175,21 @@ export function rubblePile(b, x, y, z, rng, radius = 1.2) {
   return { x, z, height: 0.4 };
 }
 
-/** Small utility pickup / van. Static but properly integrated. */
+// Built in the vehicle's local frame, with the axle along Z.
 export function utilityVehicle(b, x, y, z, rotY, rng) {
-  const bodyTint = rng.pick([[0.72, 0.70, 0.66], [0.45, 0.52, 0.58], [0.62, 0.56, 0.42], [0.35, 0.38, 0.40]]);
-  const wear = rng.range(0.5, 0.9);
-  const L = rng.range(4.3, 5.0), W = 1.85, wheelR = 0.35;
-  const o = { rotY, layer: LAYER.METAL_PAINTED, tint: bodyTint, wear, uvScale: 0.9 };
-
-  // chassis + bed
-  b.addBox(x, y + wheelR + 0.28, z, L, 0.5, W, { ...o, collide: true, surface: SURFACE.METAL });
-  // cabin
-  const cabOff = L * 0.16;
-  const cx2 = x + Math.cos(rotY) * cabOff, cz2 = z - Math.sin(rotY) * cabOff;
-  b.addBox(cx2, y + wheelR + 0.86, cz2, L * 0.38, 0.68, W * 0.94, { ...o, collide: true, surface: SURFACE.METAL });
-  // glass
-  b.addBox(cx2, y + wheelR + 0.94, cz2, L * 0.36, 0.42, W * 0.96, {
-    rotY, layer: LAYER.GUNMETAL, tint: [0.35, 0.42, 0.48], wear: 0.4, uvScale: 1.2
-  });
-  // bed walls
-  const bedOff = -L * 0.24;
-  const bx = x + Math.cos(rotY) * bedOff, bz = z - Math.sin(rotY) * bedOff;
-  b.addBox(bx, y + wheelR + 0.72, bz, L * 0.44, 0.42, W, { ...o, collide: true, surface: SURFACE.METAL });
-  b.addBox(bx, y + wheelR + 0.66, bz, L * 0.40, 0.36, W - 0.28, { rotY, layer: LAYER.METAL_RUST, tint: [0.5, 0.45, 0.4], wear: 0.95, uvScale: 1.2 });
-  // wheels
-  for (const [lx, lz] of [[L * 0.32, W * 0.5], [L * 0.32, -W * 0.5], [-L * 0.30, W * 0.5], [-L * 0.30, -W * 0.5]]) {
-    const px = x + lx * Math.cos(rotY) + lz * Math.sin(rotY);
-    const pz = z - lx * Math.sin(rotY) + lz * Math.cos(rotY);
-    b.addCylinder(px, y + wheelR, pz, wheelR, wheelR, 0.24, 12, {
-      layer: LAYER.POLYMER, tint: [0.5, 0.5, 0.52], wear: 0.8, uvScale: 1.6, caps: true,
-      rotY: rotY + Math.PI * 0.5
-    });
-  }
-  // bumper + light housings
-  const fOff = L * 0.5;
-  b.addBox(x + Math.cos(rotY) * fOff, y + wheelR + 0.18, z - Math.sin(rotY) * fOff, 0.12, 0.22, W * 0.92, {
-    rotY, layer: LAYER.METAL_RUST, tint: [0.62, 0.62, 0.6], wear: 0.9, uvScale: 1.6
-  });
-  b.addCollisionBox(x, y + wheelR + 0.5, z, L, 1.4, W + 0.2, SURFACE.METAL, rotY);
-  return { x, z, height: 1.7, cover: 'medium' };
+  const tint = rng.pick([[.71, .68, .59], [.16, .28, .36], [.45, .22, .13], [.23, .25, .24]]);
+  const length = rng.range(4.3, 5);
+  addModel(b, 'pickup', LAYER.PICKUP, [x, y + .87, z], [2.19, 1.74, length], rotY + Math.PI / 2, tint);
+  // Keep the roof line and open truck bed distinct for shots over cover.
+  b.addCollisionBox(x, y + .63, z, length, .96, 2.05, SURFACE.METAL, rotY);
+  b.addCollisionBox(x, y + 1.4, z, length * .41, .62, 1.82, SURFACE.METAL, rotY);
+  return { x, z, height: 1.74, cover: 'medium' };
 }
 
-/** Two-wheel handcart. */
 export function handcart(b, x, y, z, rotY, rng) {
-  const o = { rotY, layer: LAYER.WOOD, tint: rng.pick(WOOD_TINTS), wear: 0.85, uvScale: 1.2 };
-  b.addBox(x, y + 0.62, z, 1.7, 0.09, 1.05, { ...o, collide: true, surface: SURFACE.WOOD });
-  b.addBox(x, y + 0.78, z, 1.7, 0.26, 0.06, o);
-  for (const s of [-1, 1]) {
-    const px = x + Math.sin(rotY) * 0.52 * s;
-    const pz = z + Math.cos(rotY) * 0.52 * s;
-    b.addCylinder(px, y + 0.3, pz, 0.3, 0.3, 0.08, 12, {
-      layer: LAYER.METAL_RUST, tint: [0.55, 0.5, 0.45], wear: 0.9, uvScale: 1.6, rotY: rotY + Math.PI * 0.5
-    });
-  }
-  const hOff = 0.95;
-  b.addBox(x + Math.cos(rotY) * hOff, y + 0.68, z - Math.sin(rotY) * hOff, 0.6, 0.07, 0.07, o);
-  b.addCollisionBox(x, y + 0.45, z, 1.8, 0.9, 1.1, SURFACE.WOOD, rotY);
-  return { x, z, height: 0.9, cover: 'low' };
+  addModel(b, 'cart', LAYER.CART, [x, y + .5, z], [1.2, 1, 2.15], rotY + Math.PI / 2, rng.pick(WOOD_TINTS));
+  b.addCollisionBox(x, y + .45, z, 1.8, .9, 1.1, SURFACE.WOOD, rotY);
+  return { x, z, height: .9, cover: 'low' };
 }
 
 /** Palm tree with a segmented trunk and drooping fronds registered for wind. */

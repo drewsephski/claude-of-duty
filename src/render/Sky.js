@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { FullscreenPass } from './FullscreenPass.js';
-import { CLOUD_FRAG, SKY_FRAG, SKY_CAPTURE_FRAG } from './shaders/sky.glsl.js';
+import { ATMOSPHERE_FRAG, CLOUD_FRAG, SKY_FRAG, SKY_CAPTURE_FRAG } from './shaders/sky.glsl.js';
 
 const CAPTURE_W = 64;
 const CAPTURE_H = 32;
@@ -75,7 +75,12 @@ export class Sky {
       uWind: { value: this.wind }
     });
 
+    this.atmospherePass = new FullscreenPass(ATMOSPHERE_FRAG, shared);
+    this.atmosphereTarget = new THREE.WebGLRenderTarget(512, 128, {
+      type: THREE.HalfFloatType, wrapS: THREE.RepeatWrapping, depthBuffer: false
+    });
     this.skyPass = new FullscreenPass(SKY_FRAG, {
+      uAtmosphere: { value: this.atmosphereTarget.texture },
       ...shared,
       uInvViewProjection: { value: new THREE.Matrix4() },
       uPrevViewProjection: { value: new THREE.Matrix4() },
@@ -83,7 +88,9 @@ export class Sky {
       uClouds: { value: null },
       uTime: { value: 0 }
     });
-    this.skyPass.material.depthTest = false;
+    this.skyPass.material.defines.SKY_BACKGROUND = 1;
+    this.skyPass.material.depthTest = true;
+    this.skyPass.material.depthFunc = THREE.LessEqualDepth;
     this.skyPass.material.depthWrite = false;
 
     this.capturePass = new FullscreenPass(SKY_CAPTURE_FRAG, {
@@ -106,14 +113,15 @@ export class Sky {
 
   setQuality(quality) {
     this.cloudPass.uniforms.uSteps.value = quality.cloudSteps;
-    this._cloudScale = quality.cloudSteps >= 30 ? 0.5 : 0.34;
   }
 
   _resize(w, h, quality) {
-    this._cloudScale = (quality?.cloudSteps ?? 30) >= 30 ? 0.5 : 0.34;
+    // Limit only the low-frequency cloud density field on large displays.
+    this._cloudScale = (quality?.cloudSteps ?? 30) >= 30 ? .5 : Math.min(.31, 480 / w, 300 / h);
     const cw = Math.max(2, Math.floor(w * this._cloudScale));
     const ch = Math.max(2, Math.floor(h * this._cloudScale));
     if (this.cloudTarget) this.cloudTarget.dispose();
+    this._lastCloudQuat = null;
     this.cloudTarget = new THREE.WebGLRenderTarget(cw, ch, {
       type: THREE.HalfFloatType,
       format: THREE.RGBAFormat,
@@ -232,6 +240,7 @@ export class Sky {
     const renderer = this.renderer;
     this.capturePass.uniforms.uCloudCoverage.value = this.cloudCoverage;
     const prev = renderer.getRenderTarget();
+    this.atmospherePass.render(renderer, this.atmosphereTarget);
     this.capturePass.render(renderer, this.captureTarget);
     renderer.readRenderTargetPixels(this.captureTarget, 0, 0, CAPTURE_W, CAPTURE_H, this._capturePixels);
     renderer.setRenderTarget(prev);
@@ -280,6 +289,8 @@ export class Sky {
   dispose() {
     this.cloudPass.dispose();
     this.skyPass.dispose();
+    this.atmospherePass.dispose();
+    this.atmosphereTarget.dispose();
     this.capturePass.dispose();
     this.cloudTarget?.dispose();
     this.captureTarget.dispose();

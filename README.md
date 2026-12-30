@@ -11,10 +11,9 @@ Play solo against procedurally animated opponents in two modes.
   change positions between shots. When a scope flashes, hold `C` to duck behind
   the wall. First to 12 kills wins, with a five-minute limit.
 
-Everything you see is generated at runtime. There is no `.glb`, no `.hdr`, no
-`.png`, and no `.wav` anywhere in the repository. The map, its materials, the
-sky, the weapon, the soldiers, and every sound in the game are produced by code
-when the page loads.
+The offline build includes [authored models and photographic materials](src/assets/README.md).
+The game generates the district layout, architectural detail, sky and audio
+at runtime.
 
 ```bash
 npm install
@@ -113,10 +112,17 @@ The last two are enforced by tests, not by convention — see
 
 ### Rendering — `src/render`
 
-A hand-scheduled WebGL2 frame:
+The Native preset combines direct and indirect light in the opaque pass.
+It uses packed HDR where supported, a four-level bloom chain, a 32-pixel
+exposure meter and spatial edge filtering. The atmospheric scattering
+lookup is refreshed with the sky probe when lighting changes. The sun
+disk and moving clouds are composited separately.
 
-1. **Cascaded shadow maps**, four cascades, fitted to the view frustum, plus a
-   separate tight cascade for the viewmodel so the weapon self-shadows.
+Level 4 uses the full WebGL2 pipeline.
+
+1. **Cascaded shadow maps** fitted to the camera. Nearby shadows update
+   every frame. Distant cascades rotate through updates and use simplified
+   district geometry when their texels cover small architectural details.
 2. **Fused MRT pass** writing direct light, ambient light, packed
    normal/roughness, and screen-space velocity in one geometry pass.
 3. **Sky and ray-marched clouds** fill wherever nothing was drawn, at half
@@ -134,23 +140,25 @@ this build was calibrated.
 
 ### Materials — `src/world/MaterialLibrary.js`
 
-Twenty surfaces are generated into three `sampler2DArray` textures (albedo,
-normal, ORM) by a fragment shader at load, each authored tileable. Plaster and
-concrete carry relief all the way down to sand aggregate, because a wall whose
-normal map is flat reads as painted cardboard the moment the sun hits it.
+The renderer packs 39 layers into albedo, normal and ORM texture arrays.
+Thirty layers use embedded maps, including weathered plaster, timber,
+asphalt, sand, the character uniform, street props and all five loadouts. Shaders
+generate the remaining surfaces. Material uploads and shader compilation
+overlap during startup.
 
-The world shader samples them through **stochastic tiling** on a triangle
-lattice: every cell gets its own random UV offset, which destroys the
-periodicity, and the barycentric weight of each cell falls to zero on the
-opposite edge, so a sample always fades out before its own offset jumps.
-Weights are then sharpened so most pixels stay dominated by one tile — a flat
-three-way blend averages away the contrast the texture was authored with.
-Without any of this, a single tile stretched across a twenty metre facade
-reads as wallpaper; with a lattice that does not fade correctly it reads as
-hard rectangular patches, which is worse.
+Authored meshes keep their UVs. Selected repeating surfaces use stochastic
+tiling. The shader adds dust, edge wear and road markings, while the static
+contact map darkens the ground around buildings and props.
 
-On top of that the shader adds world-space macro variation, dust that settles
-on up-facing surfaces, and wear that darkens edges.
+### Characters — `src/game`
+
+The skinned body and fitted equipment share one draw per character.
+Screen size selects a detail level, including when using a scope. The
+same two-joint weights drive direct lighting, shadows and motion vectors.
+The rig plants feet on terrain, keeps both hands on the rifle during
+movement and moves the support hand to the magazine during reloads.
+The shoulders and hips settle after turns while the aimed weapon stays
+aligned. Both detail levels use fitted carbine and magazine meshes.
 
 ### Physics — `src/physics`
 
@@ -185,10 +193,12 @@ handling, and UI are all synthesised. Everything is positioned with
 handling for each weapon. The shotgun traces nine pellets per shell. The
 start screen renders its previews from the same geometry used in play.
 
-The carbine is built from primitives with real landmarks: bore line, ejection
-port, sight window, muzzle. It is animated by springs rather than clips —
-sway, bob, inertia, ADS, recoil, reload, inspect — so it responds to input
-instead of playing at you.
+All five loadouts use imported 3D receivers. The SMG is a compact
+conversion of the carbine with a shorter fore-end and collapsed stock.
+Moving parts include the magazine, bolt, charging handle and shotgun
+pump. The pump and support hand share a stroke after recoil. Optics,
+hands and some fittings are built in the game. See the [asset list](src/assets/README.md)
+for model sources, texture packing and licence details.
 
 The red dot is genuinely collimated. The shader measures the angle between the
 eye ray through each fragment and the sight's optical axis, so the dot sits
@@ -227,19 +237,25 @@ frames. It is installed at boot and referenced by nothing in the game itself.
 
 ## Performance
 
-Targets 60 fps at 1080p on a mid-range discrete GPU. Four quality presets
-scale render scale, shadow resolution and cascade count, AO samples, cloud
-march steps, particle density, decal budget and rigid-body cap. Dynamic
-resolution holds the frame budget when a fight gets busy.
+The default Native preset (level 3) targets 60 FPS. It renders one
+sample per physical display pixel, including on high-DPI displays.
+Existing settings are retained. Append `?quality=3&dynres=0` to select
+fixed native rendering. Other quality presets scale from the CSS viewport.
 
-The numbers `npm test` prints come from headless Chromium on ANGLE, which is
-several times slower than real hardware — read them for stability and for the
-relative cost of the presets, not as absolute frame rates.
+Dynamic resolution is opt-in. It uses median and 85th percentile frame
+times to adjust shadows, clouds, AO and internal scale, with a minimum
+scale of 55% per axis. HUD layout stays in CSS pixels.
+
+`npm run profile` reports fixed and adaptive combat runs separately in
+`test-results/performance.json`. Each uses 300 frames in a 1440×900
+viewport at device scale 1. Compare frame times and the number inside
+16.67 ms alongside average FPS. Results depend on GPU, browser and load.
 
 ## Layout
 
 ```
 src/
+  assets/     embedded meshes, surface maps, credits and loaders
   ai/         navigation grid, A*, agents, director
   audio/      procedural Web Audio engine
   combat/     ballistics, penetration, impacts, tracers
@@ -249,7 +265,7 @@ src/
   physics/    BVH, character controller, rigid bodies, ragdolls
   render/     render graph, shadows, sky, shaders, grading
   ui/         HUD, menus, loading
-  weapons/    weapon logic, viewmodel, procedural geometry
+  weapons/    weapon logic, viewmodel and animated fittings
   world/      map generator, buildings, props, materials, cloth
 tests/        Playwright specs
 tools/        screenshot, probe and poke utilities for development
@@ -263,13 +279,9 @@ iterated on.
 
 ## Licence
 
-MIT — see [LICENSE](LICENSE). Do what you like with it, including commercially;
-keep the copyright notice.
-
-There are no third-party assets to worry about. Every texture, mesh, sound and
-cloud in this repository is generated at runtime from code, so the licence
-covers the whole thing without an asset-attribution list. The only runtime
-dependency is three.js, which is MIT as well.
+The game code is [MIT licensed](LICENSE). The embedded assets have separate
+terms. See the [asset credits and usage notes](src/assets/README.md) for
+Poly Haven and Mixamo sources.
 
 ## Contributing
 

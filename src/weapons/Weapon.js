@@ -65,6 +65,7 @@ export class Weapon {
 
     this.shotIndex = 0;
     this.fireTimer = 0;
+    this.shellDelay = 0;
     this.triggerHeld = false;
     this.triggerPulled = false;
     this.burstRemaining = 0;
@@ -140,6 +141,13 @@ export class Weapon {
   }
 
   update(dt, time) {
+    if (this.shellDelay > 0) {
+      this.shellDelay -= dt;
+      if (this.shellDelay <= 0) {
+        this.audio?.playChargingHandle(this.player.eye);
+        this.combat.ejectCasing(this.vm.ejectWorld, this.vm.ejectDirWorld, this.player.velocity, true);
+      }
+    }
     this.fireTimer = this.fireTimer > 0 ? this.fireTimer - dt : 0;
     this.spread = Math.max(0, this.spread - this.spec.spreadDecay * this.spread * dt);
     this.heat = Math.max(0, this.heat - dt * 0.45);
@@ -156,8 +164,10 @@ export class Weapon {
       const progress = this.reloadProgress;
       if (!this._magOut && progress >= MAG_OUT) {
         this._magOut = true;
-        this.audio?.playMagOut(this.player.eye);
-        this.combat?.dropMagazine(this.vm);
+        if (this.spec.id !== 'shotgun') {
+          this.audio?.playMagOut(this.player.eye);
+          this.combat?.dropMagazine(this.vm);
+        }
       }
       if (!this._magIn && progress >= MAG_IN) {
         this._magIn = true;
@@ -262,7 +272,9 @@ export class Weapon {
       heat: this.heat, indoors: this.combat.indoorFactor, pitch: this.spec.pitch
     });
     this.combat.spawnMuzzleFlash(this.vm.muzzleWorld, this.vm.sightAxis, true);
-    this.combat.ejectCasing(this.vm.ejectWorld, this.vm.ejectDirWorld, this.player.velocity);
+    // The pump unlocks after recoil. Eject on the rearward stroke.
+    if (this.spec.id === 'shotgun') this.shellDelay = .18;
+    else this.combat.ejectCasing(this.vm.ejectWorld, this.vm.ejectDirWorld, this.player.velocity);
   }
 
   /** Current aim cone, in radians. */

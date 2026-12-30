@@ -1036,7 +1036,7 @@ test.describe('offline integrity', () => {
     const external = requests.filter((u) => !u.startsWith(origin) && !u.startsWith('data:') && !u.startsWith('blob:'));
     expect(external).toEqual([]);
 
-    // Everything the game needs is generated at runtime, so the only things it
+    // Assets are embedded in the build, so the only things the game
     // may ever ask the server for are the document, the script and the sheet.
     const local = requests
       .filter((u) => u.startsWith(origin))

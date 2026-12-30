@@ -84,6 +84,8 @@ test('the sunlit street exposes into a usable range', async ({ page }) => {
 
 test('the sky is blue and brighter than the ground', async ({ page }) => {
   await boot(page, '?auto=1&dynres=0');
+  // A random spawn can be directly under a canvas awning.
+  await standInTheLane(page);
   await page.evaluate(() => window.__harness.aimAt(0, 400, -40));
   await settle(page, 2500);
 
@@ -129,7 +131,7 @@ test('the sun casts shadows that darken part of the frame', async ({ page }) => 
 });
 
 test('TAA converges to a stable image when the camera is still', async ({ page }) => {
-  await boot(page, '?auto=1&dynres=0');
+  await boot(page, '?auto=1&dynres=0&quality=ultra');
   await settle(page, 4000);
 
   const drift = await page.evaluate(async () => {

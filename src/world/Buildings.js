@@ -1,3 +1,4 @@
+import { addModel } from '../assets/FieldModels.js';
 import * as THREE from 'three';
 import { LAYER } from './MaterialLibrary.js';
 import { SURFACE } from '../physics/BVH.js';
@@ -241,11 +242,9 @@ function buildFacade(ctx, f, side) {
       if (rng.bool(0.22)) {
         const au = u0 + bayW * (rng.bool() ? 0.12 : 0.72);
         const av = base + rng.range(1.5, 2.2);
-        block(b, f, au, av, 0.62, 0.42, 0, 0.34, { layer: LAYER.METAL_PAINTED, tint: [0.82, 0.82, 0.80], wear: 0.6, uvScale: 1.4 });
-        louvers(b, f, au + 0.05, av + 0.04, 0.52, 0.34, 0.34, 5, { layer: LAYER.METAL_PAINTED, tint: [0.62, 0.62, 0.60], wear: 0.7, uvScale: 2.0 });
-        // bracket + drip stain
-        block(b, f, au + 0.06, av - 0.14, 0.06, 0.16, 0, 0.3, { layer: LAYER.METAL_RUST, tint: [0.8, 0.8, 0.8], wear: 0.9, uvScale: 2 });
-        block(b, f, au + 0.5, av - 0.14, 0.06, 0.16, 0, 0.3, { layer: LAYER.METAL_RUST, tint: [0.8, 0.8, 0.8], wear: 0.9, uvScale: 2 });
+        const center = f.point(au + .31, av + .12, .18, _p[0]);
+        addModel(b, 'condenser', LAYER.CONDENSER, center.toArray(), [.76, .86, .38],
+          Math.atan2(f.normal.x, f.normal.z));
       }
     }
     // conduit runs
@@ -457,13 +456,9 @@ export function generateBuilding(opts) {
       const r = rng.range(0.5, 0.72);
       const hh = rng.range(1.2, 1.8);
       const stand = rng.range(0.7, 1.1);
-      for (const [ox, oz] of [[-r * 0.7, -r * 0.7], [r * 0.7, -r * 0.7], [r * 0.7, r * 0.7], [-r * 0.7, r * 0.7]]) {
-        detail.addBox(px + ox, height + stand * 0.5, pz + oz, 0.08, stand, 0.08, {
-          layer: LAYER.METAL_RUST, tint: [0.52, 0.5, 0.47], wear: 0.9, uvScale: 2
-        });
-      }
-      detail.addBox(px, height + stand, pz, r * 1.7, 0.12, r * 1.7, { layer: LAYER.METAL_RUST, tint: [0.6, 0.6, 0.6], wear: 0.9, uvScale: 1.2 });
-      detail.addCylinder(px, height + stand + 0.12, pz, r, r, hh, 12, { layer: LAYER.METAL_PAINTED, tint: rng.pick([[0.30, 0.42, 0.55], [0.65, 0.62, 0.55], [0.35, 0.38, 0.36]]), wear: 0.7, uvScale: 0.8 });
+      const tankHeight = hh + stand + .12;
+      addModel(detail, 'tank', LAYER.TANK, [px, height + tankHeight / 2, pz],
+        [r * 2.7, tankHeight, r * 2], 0, rng.pick([[.7, .81, .91], [1, .95, .83], [.72, .74, .71]]));
       builder.addCollisionBox(px, height + stand + 0.12 + hh * 0.5, pz, r * 1.8, hh, r * 1.8, SURFACE.METAL);
     } else if (kind < 0.52) {
       // roof access stair box

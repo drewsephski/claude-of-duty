@@ -228,6 +228,41 @@ export class GeometryBuilder {
     return this;
   }
 
+  /**
+   * Loft elliptical sections along a local Y axis. Each section specifies
+   * [height, half width, half depth, depth offset, brightness]. Neighbouring
+   * slopes give smooth normals around both the waist and the shoulders.
+   */
+  addProfile(x, y, z, sections, segments, opts) {
+    const { layer, tint, wear, uvScale, fold = 0 } = opts;
+    const start = this.vertexCount;
+    const stride = segments + 1;
+    const radius = Math.max(...sections.map(row => row[1]));
+    for (let j = 0; j < sections.length; j++) {
+      const [h, rx, rz, offset = 0, value = 1] = sections[j];
+      const lo = sections[Math.max(0, j - 1)];
+      const hi = sections[Math.min(sections.length - 1, j + 1)];
+      const color = tint.map(c => c * value);
+      const dh = hi[0] - lo[0];
+      for (let i = 0; i <= segments; i++) {
+        const angle = i / segments * Math.PI * 2;
+        const c = Math.cos(angle), s = Math.sin(angle);
+        const dx = (hi[1] - lo[1]) * c;
+        const dz = (hi[2] - lo[2]) * s + (hi[3] ?? 0) - (lo[3] ?? 0);
+        _n.set(dh * rz * c, -dx * rz * c - dz * rx * s, dh * rx * s).normalize();
+        if (!rx && !rz) _n.set(0, j === 0 ? -1 : 1, 0);
+        const crease = fold * Math.sin(angle * 2 + h * 13);
+        this._pushVertex(x + rx * c, y + h + crease, z + offset + rz * s,
+          _n.x, _n.y, _n.z, angle * radius * uvScale, h * uvScale, layer, color, wear);
+        if (i === segments || j === 0) continue;
+        const k = start + (j - 1) * stride + i;
+        this.index.push(k, k + stride, k + 1, k + 1, k + stride, k + stride + 1);
+        this.triangleCount += 2;
+      }
+    }
+    return this;
+  }
+
   /** Sphere-ish blob used for sandbags, rubble lumps and vegetation masses. */
   addBlob(cx, cy, cz, rx, ry, rz, segments, rings, opts = {}) {
     const { layer = 0, tint = WHITE, wear = 0.5, uvScale = 1.0, noise = 0, seedFn = null } = opts;

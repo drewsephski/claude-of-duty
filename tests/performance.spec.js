@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { boot, settle } from './helpers.js';
+import { boot, settle, makeInvulnerable } from './helpers.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
 
 /**
@@ -82,7 +82,7 @@ test('quality presets scale the cost of a frame', async ({ page }) => {
 });
 
 test('dynamic resolution recovers the frame budget when overloaded', async ({ page }) => {
-  await boot(page, '?auto=1&quality=ultra');
+  await boot(page, '?auto=1&quality=ultra&dynres=1');
   await settle(page, 6000);
 
   const scale = await page.evaluate(() => window.__game.graph.renderScale);
@@ -125,4 +125,66 @@ test('memory and GPU resources stay bounded during a long fight', async ({ page 
   if (before.heap) {
     expect(after.heap).toBeLessThan(before.heap * 2.2 + 40 * 1024 * 1024);
   }
+});
+
+async function combatSample(page, dynamic) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const session = await boot(page, dynamic ? '?auto=1&dynres=1' : '?auto=1');
+  await makeInvulnerable(page);
+  await page.evaluate(() => {
+    window.__harness.engageNearestEnemy(14);
+    window.__harness.fire(true);
+  });
+  await settle(page, 5100);
+  const profile = await page.evaluate(async () => {
+    const g = window.__game, h = window.__harness;
+    const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    const durations = [], scales = new Set();
+    let previous = await nextFrame();
+    for (let i = 0; i < 300; i++) {
+      if (i === 149) h.engageNearestEnemy(12);
+      const time = await nextFrame();
+      durations.push(time - previous);
+      previous = time;
+      scales.add(g.graph.renderScale);
+    }
+    h.releaseAll();
+    durations.sort((a, b) => a - b);
+    const total = durations.reduce((sum, ms) => sum + ms, 0);
+    return {
+      fps: 300000 / total,
+      frameMs: { p50: durations[150], p95: durations[285], max: durations[299] },
+      withinBudget: durations.filter(ms => ms <= 1000 / 60).length,
+      scales: [...scales],
+      output: [g.graph.width, g.graph.height],
+      internal: [g.graph.renderWidth, g.graph.renderHeight]
+    };
+  });
+  session.assertClean();
+  return profile;
+}
+
+test('native combat keeps full resolution for 300 frames', async ({ page }) => {
+  const profile = await combatSample(page, false);
+  report.nativeCombat = profile;
+  expect(profile.output).toEqual([1440, 900]);
+  expect(profile.internal).toEqual(profile.output);
+  expect(profile.scales).toEqual([1]);
+});
+
+test('adaptive quality tracks 300 combat frames and restores the selected preset', async ({ page }) => {
+  const profile = await combatSample(page, true);
+  report.adaptiveCombat = profile;
+  expect(profile.scales.every(scale => scale >= .55 && scale <= 1)).toBe(true);
+  expect(profile.fps).toBeGreaterThan(0);
+
+  const restored = await page.evaluate(() => {
+    window.__harness.setSetting('dynamicResolution', false);
+    const { graph, quality } = window.__game;
+    return graph.renderScale === quality.renderScale && !graph.underLoad
+      && graph.shadows.resolution === quality.shadowResolution
+      && graph.gtaoPass.uniforms.uSamples.value === quality.aoSamples
+      && graph.sky.cloudPass.uniforms.uSteps.value === quality.cloudSteps;
+  });
+  expect(restored).toBe(true);
 });

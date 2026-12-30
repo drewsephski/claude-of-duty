@@ -1,10 +1,11 @@
+import { loadSurfaces } from '../assets/FieldSurfaces.js';
 import * as THREE from 'three';
 import { FullscreenPass, fullscreenCamera } from '../render/FullscreenPass.js';
 import { GLSL_NOISE } from '../render/shaders/noise.glsl.js';
 import { SURFACE } from '../physics/BVH.js';
 
 /**
- * Every surface texture in the game is synthesised on the GPU at startup into
+ * Photographic and generated materials share
  * three tileable 2D texture arrays (albedo / normal+height / ORM). One array
  * means the whole static world draws with a single shader and a per-vertex
  * layer index, which keeps draw calls low while still giving each surface its
@@ -31,10 +32,13 @@ export const LAYER = {
   POLYMER: 16,
   GEAR_CLOTH: 17,
   PLASTER_PEACH: 18,
-  CORRUGATED: 19
+  CORRUGATED: 19,
+  BARRIER: 20, CRATE: 21, DRUM: 22, PISTOL: 23, RIFLE: 24, SUIT: 25,
+  CARBINE: 26, SHOTGUN: 27, STALL: 28, POTTERY: 29, BAGS: 30, CART: 31,
+  TANK: 32, PALLET: 33, TYRES: 34, CONDENSER: 35, PROPANE: 36, PICKUP: 37, PATROL: 38
 };
 
-export const LAYER_COUNT = 20;
+export const LAYER_COUNT = 39;
 
 /** Physics surface class for each visual layer. */
 export const LAYER_SURFACE = [
@@ -42,7 +46,11 @@ export const LAYER_SURFACE = [
   SURFACE.PLASTER, SURFACE.PLASTER, SURFACE.METAL, SURFACE.METAL,
   SURFACE.WOOD, SURFACE.CONCRETE, SURFACE.SAND, SURFACE.FABRIC,
   SURFACE.SANDBAG, SURFACE.TILE, SURFACE.METAL, SURFACE.DIRT,
-  SURFACE.RUBBER, SURFACE.FABRIC, SURFACE.PLASTER, SURFACE.METAL
+  SURFACE.RUBBER, SURFACE.FABRIC, SURFACE.PLASTER, SURFACE.METAL,
+  SURFACE.CONCRETE, SURFACE.WOOD, SURFACE.METAL, SURFACE.METAL, SURFACE.METAL, SURFACE.FABRIC,
+  SURFACE.METAL, SURFACE.METAL, SURFACE.WOOD, SURFACE.TILE, SURFACE.SANDBAG, SURFACE.WOOD,
+  SURFACE.METAL, SURFACE.WOOD, SURFACE.RUBBER, SURFACE.METAL, SURFACE.METAL, SURFACE.METAL,
+  SURFACE.METAL
 ];
 
 const GEN_FRAG = /* glsl */`
@@ -521,7 +529,7 @@ export class MaterialLibrary {
    * Allocate the texture arrays and hand every layer program to the driver.
    *
    * One program is built per layer rather than one program branching over all
-   * twenty. A single shader holding every material inlines this much noise into
+   * of them. A single shader holding every material inlines this much noise into
    * a branch chain that AMD's D3D11 compiler spends minutes on and then runs at
    * a fraction of the throughput, because worst-case register pressure across
    * all the branches collapses occupancy. Twenty small programs compile and run
@@ -587,20 +595,23 @@ export class MaterialLibrary {
 
     const source = GEN_FRAG.replace('${TEX_SIZE}', String(size));
 
+    this._surfaces = loadSurfaces(LAYER);
     this._passes = [];
     for (let layer = 0; layer < LAYER_COUNT; layer++) {
-      this._passes.push(new FullscreenPass(source, {
+      if (this._surfaces.maps.has(layer)) continue;
+      this._passes[layer] = new FullscreenPass(source, {
         uOutput: { value: 3 },
         uPeriod: { value: 1.0 },
         uHeight: { value: null }
-      }, { GEN_LAYER: layer }));
+      }, { GEN_LAYER: layer });
     }
 
-    // Where KHR_parallel_shader_compile exists the twenty compiles overlap on
+    // Where KHR_parallel_shader_compile exists the remaining compiles overlap on
     // the driver's worker threads instead of stalling the GL thread one at a
     // time.
     const tCompile = performance.now();
-    await Promise.all(this._passes.map((p) => renderer.compileAsync(p.scene, fullscreenCamera)));
+    await Promise.all([this._surfaces.ready,
+      ...this._passes.map(p => renderer.compileAsync(p.scene, fullscreenCamera))]);
     this.compileMs = Math.round(performance.now() - tCompile);
     return this;
   }
@@ -617,15 +628,21 @@ export class MaterialLibrary {
 
     for (let layer = 0; layer < LAYER_COUNT; layer++) {
       const pass = this._passes[layer];
-      pass.render(renderer, this._heightRT);
-      pass.uniforms.uHeight.value = this._heightRT.texture;
-      for (let o = 0; o < 3; o++) {
-        pass.uniforms.uOutput.value = o;
-        pass.render(renderer, targets[o], layer);
+      if (!pass) {
+        this._surfaces.draw(renderer, targets, layer);
+      } else {
+        pass.render(renderer, this._heightRT);
+        pass.uniforms.uHeight.value = this._heightRT.texture;
+        for (let o = 0; o < 3; o++) {
+          pass.uniforms.uOutput.value = o;
+          pass.render(renderer, targets[o], layer);
+        }
+        pass.dispose();
       }
-      pass.dispose();
       if (onProgress) await onProgress((layer + 1) / LAYER_COUNT);
     }
+    this._surfaces.dispose();
+    this._surfaces = null;
     this._passes = null;
     this.drawMs = Math.round(performance.now() - tDraw);
     renderer.setRenderTarget(prevTarget);

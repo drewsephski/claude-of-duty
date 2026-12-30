@@ -1,4 +1,6 @@
+import { inverseBind } from '../assets/FieldModels.js';
 import * as THREE from 'three';
+import { SeededRandom } from '../core/SeededRandom.js';
 import { CharacterRig } from './CharacterRig.js';
 import { buildSoldier, BONE, BONE_COUNT } from './CharacterGeometry.js';
 import { Ragdoll, RD } from '../physics/Ragdoll.js';
@@ -29,18 +31,23 @@ const _inverse = new THREE.Matrix4();
 const _local = new THREE.Vector3();
 const _geometryCache = new Map();
 
-function soldierGeometry(team, variant, rng) {
+function soldierGeometry(team, variant) {
   const key = `${team}:${variant}`;
   let geo = _geometryCache.get(key);
   if (!geo) {
-    geo = buildSoldier(team, variant, rng);
+    // Cosmetic cache hits must never advance a bot's gameplay RNG.
+    const seed = 131 + variant * 31 + team.charCodeAt(0);
+    geo = {
+      near: buildSoldier(team, variant, new SeededRandom(seed)),
+      far: buildSoldier(team, variant, new SeededRandom(seed), true)
+    };
     _geometryCache.set(key, geo);
   }
   return geo;
 }
 
 export class Character {
-  constructor({ id, team, variant, factory, bvh, rng, prevViewProjection, shadowSystem }) {
+  constructor({ id, team, variant, factory, bvh, prevViewProjection, shadowSystem }) {
     this.id = id;
     this.team = team;
     this.alive = true;
@@ -60,7 +67,7 @@ export class Character {
     this.deathTime = -1;
     this.lastDamageFrom = null;
 
-    this.rig = new CharacterRig();
+    this.rig = new CharacterRig((x, z) => this._groundAt(x, z));
     this.ragdoll = new Ragdoll(bvh);
     this.bvh = bvh;
 
@@ -69,16 +76,19 @@ export class Character {
       a: new THREE.Vector3(), b: new THREE.Vector3(), def: d
     }));
 
-    const geometry = soldierGeometry(team, variant ?? 0, rng);
+    this.models = soldierGeometry(team, variant ?? 0);
     this.material = factory.createCharacter(prevViewProjection);
-    this.mesh = new THREE.Mesh(geometry, this.material);
-    this.mesh.frustumCulled = false;
+    this.mesh = new THREE.Mesh(this.models.near, this.material);
+    // Bones produce world positions. Each instance needs its own bounds,
+    // independent of the shared geometry in bind space.
+    this.mesh.boundingSphere = new THREE.Sphere(this.boundsCenter, 1.5);
     this.mesh.matrixAutoUpdate = false;
     this.mesh.renderOrder = 2;
 
     this._prevBones = [];
     for (let i = 0; i < BONE_COUNT; i++) this._prevBones.push(new THREE.Matrix4());
-    this.material.uniforms.uBones.value = this.rig.matrices;
+    this._bones = this._prevBones.map(() => new THREE.Matrix4());
+    this.material.uniforms.uBones.value = this._bones;
     this.material.uniforms.uPrevBones.value = this._prevBones;
     if (shadowSystem) {
       this.shadowMaterial = shadowSystem.createSkinnedMaterial(this.material.uniforms.uBones);
@@ -99,9 +109,11 @@ export class Character {
     this.bledOut = false;
     this.material.uniforms.uWound.value.w = -1;
     this.mesh.visible = true;
-    this.rig.root.copy(position);
-    this.rig.yaw = yaw;
+    this.rig.reset();
+    // A render can precede the first physics tick, especially on a restart.
+    // Seed the palette, motion history and hitboxes at the spawn point.
     this._poseHistory = false;
+    this.update(0, { yaw, pitch: 0, stance: 'stand', aiming: true });
   }
 
   applyDamage(amount, info) {
@@ -115,7 +127,7 @@ export class Character {
       // Keep the stain fixed to the struck limb as the pose changes.
       const index = HITBOX_DEFS.find(hit => hit.name === info.part)?.bone;
       if (index !== undefined) {
-        _local.copy(info.point).applyMatrix4(_inverse.copy(this.rig.matrices[index]).invert());
+        _local.copy(info.point).applyMatrix4(_inverse.copy(this._bones[index]).invert());
         this.material.uniforms.uWound.value.set(_local.x, _local.y, _local.z, index);
       }
     }
@@ -152,9 +164,6 @@ export class Character {
    * @param {object} [control] Movement, aim and stance from the AI
    */
   update(dt, control) {
-    // previous pose captured before the new one overwrites it
-    for (let i = 0; i < BONE_COUNT; i++) this._prevBones[i].copy(this.rig.matrices[i]);
-
     this.hitFlash = Math.max(0, this.hitFlash - dt * 3.2);
     this.material.uniforms.uHitFlash.value = this.hitFlash * this.hitFlash;
 
@@ -165,18 +174,13 @@ export class Character {
       this.aiming = control.aiming;
       this.rig.root.copy(this.position);
 
-      // Feet sample the ground independently so the stance follows slopes and
-      // kerbs instead of floating over them.
-      const cy = Math.cos(this.yaw), sy = Math.sin(this.yaw);
-      this.rig.groundL = this._groundAt(this.position.x - cy * 0.11, this.position.z + sy * 0.11);
-      this.rig.groundR = this._groundAt(this.position.x + cy * 0.11, this.position.z - sy * 0.11);
-
       this.rig.update(dt, {
         velocity: this.velocity,
         yaw: this.yaw,
         pitch: this.pitch,
         stance: this.stance,
-        aiming: this.aiming
+        aiming: this.aiming,
+        reloadPhase: control.reloadPhase
       });
     } else {
       this.deathTime += dt;
@@ -187,19 +191,38 @@ export class Character {
       if (this.deathTime > 45) this.mesh.visible = false;
     }
 
+    for (let i = 0; i < BONE_COUNT; i++) {
+      this._bones[i].multiplyMatrices(this.rig.matrices[i], inverseBind[i]);
+    }
+
     // On the first pose after a spawn there is no history, and an identity
     // previous pose would smear the whole body across the motion buffer.
     if (this._poseHistory === false) {
-      for (let i = 0; i < BONE_COUNT; i++) this._prevBones[i].copy(this.rig.matrices[i]);
+      this.commitPose();
       this._poseHistory = true;
     }
 
     this._updateHitboxes();
   }
 
+  selectDetail(camera) {
+    // Projected size keeps scoped opponents detailed. Hysteresis prevents
+    // rapid switching when the player stands on the transition distance.
+    const distanceSq = camera.position.distanceToSquared(this.boundsCenter);
+    const limit = this.mesh.geometry === this.models.near ? 21 : 18;
+    const threshold = limit * camera.projectionMatrix.elements[5];
+    this.mesh.geometry = distanceSq > threshold * threshold ? this.models.far : this.models.near;
+  }
+
+  // Motion vectors compare displayed frames, even when a frame spans
+  // several simulation steps or none at all.
+  commitPose() {
+    for (let i = 0; i < BONE_COUNT; i++) this._prevBones[i].copy(this._bones[i]);
+  }
+
   _groundAt(x, z) {
-    _rayOrigin.set(x, this.position.y + 1.0, z);
-    const hit = this.bvh.raycast(_rayOrigin, _down, 2.4, _groundHit);
+    _rayOrigin.set(x, this.position.y + .26, z);
+    const hit = this.bvh.raycast(_rayOrigin, _down, .55, _groundHit);
     return hit.hit ? hit.point.y : this.position.y;
   }
 
@@ -234,6 +257,7 @@ export class Character {
     // Half the diagonal reaches every endpoint; the fattest capsule radius
     // covers the flesh hanging off them.
     this.boundsRadius = _max.distanceTo(_min) * 0.5 + 0.21;
+    this.mesh.boundingSphere.radius = this.boundsRadius + .6;
   }
 
   /** Eye position used by AI line-of-sight and by the audio listener. */
@@ -248,7 +272,10 @@ export class Character {
 }
 
 export function disposeSharedCharacterGeometry() {
-  for (const geo of _geometryCache.values()) geo.dispose();
+  for (const { near, far } of _geometryCache.values()) {
+    near.dispose();
+    far.dispose();
+  }
   _geometryCache.clear();
 }
 

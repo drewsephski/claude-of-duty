@@ -33,6 +33,7 @@ export function updateMarksman(agent, player, dt) {
   const yaw = Math.atan2(-_dir.x, -_dir.z);
   const pitch = Math.atan2(_dir.y, Math.hypot(_dir.x, _dir.z));
   c.update(dt, { yaw, pitch, stance: hidden ? 'prone' : 'stand', aiming: !hidden });
+  c.rig.getMuzzle(_origin, _dir, .72);
   const visible = !hidden && player.alive && !agent.bvh.occluded(_origin, aim);
   agent.tracking = visible ? agent.tracking + dt : 0;
   const delay = 2.2 - agent.skill;

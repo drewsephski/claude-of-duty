@@ -1,0 +1,90 @@
+import * as THREE from 'three';
+import { FullscreenPass } from '../render/FullscreenPass.js';
+
+// Each WebP stores three vertically stacked maps in glTF UV order.
+// Unpack into the existing arrays once so game shaders need no new samplers.
+const COPY = /* glsl */`
+in vec2 vUv;
+out vec4 outColor;
+uniform sampler2D uSource;
+uniform int uOutput;
+uniform vec3 uTint;
+void main() {
+  float halfTexel = .5 / float(textureSize(uSource, 0).x);
+  vec2 uv = clamp(vUv, halfTexel, 1. - halfTexel);
+  uv.y = (uv.y + float(uOutput)) / 3.;
+  vec3 c = texture(uSource, uv).rgb;
+  if (uOutput == 0) {
+    c = mix(c / 12.92, pow((c + .055) / 1.055, vec3(2.4)), step(.04045, c));
+    c *= uTint;
+  }
+  outColor = vec4(c, 1.);
+}
+`;
+
+export function loadSurfaces(layer) {
+  const maps = new Map();
+  const images = new Map();
+  function add(index, name, tint = [1, 1, 1]) {
+    if (!images.has(name)) {
+      const image = new Image();
+      image.src = new URL(`./field/${name}.webp`, import.meta.url).href;
+      images.set(name, image);
+    }
+    maps.set(index, { name, tint, image: images.get(name) });
+  }
+  add(layer.PLASTER_BEIGE, 'wall', [1.19, .97, .72]);
+  add(layer.PLASTER_WHITE, 'wall', [1.25, 1.22, 1.14]);
+  add(layer.PLASTER_PEACH, 'wall', [1.25, .81, .57]);
+  add(layer.CONCRETE, 'slab', [1.12, 1.05, .98]);
+  add(layer.STUCCO_BLUE, 'blue', [.66, .82, .98]);
+  add(layer.STUCCO_TERRACOTTA, 'red', [1.27, 1.06, .92]);
+  add(layer.METAL_RUST, 'steel', [.55, .55, .58]);
+  add(layer.WOOD, 'boards', [1.45, 1.13, .92]);
+  add(layer.ASPHALT, 'asphalt', [1.72, 1.63, 1.47]);
+  add(layer.SAND, 'sand', [1.17, 1.08, .96]);
+  add(layer.GEAR_CLOTH, 'cloth', [4.5, 1.51, .75]);
+  add(layer.BARRIER, 'barrier');
+  add(layer.CRATE, 'crate');
+  add(layer.DRUM, 'drum');
+  add(layer.PISTOL, 'pistol');
+  add(layer.RIFLE, 'rifle');
+  add(layer.SUIT, 'suit');
+  add(layer.CARBINE, 'carbine');
+  add(layer.SHOTGUN, 'shotgun');
+  add(layer.STALL, 'stall');
+  add(layer.POTTERY, 'pottery');
+  add(layer.BAGS, 'bags');
+  add(layer.CART, 'cart');
+  add(layer.TANK, 'tank');
+  add(layer.PALLET, 'pallet');
+  add(layer.TYRES, 'tyres');
+  add(layer.CONDENSER, 'condenser');
+  add(layer.PROPANE, 'propane');
+  add(layer.PICKUP, 'pickup');
+  add(layer.PATROL, 'patrol');
+
+  const pass = new FullscreenPass(COPY, {
+    uSource: { value: null }, uOutput: { value: 0 }, uTint: { value: new THREE.Vector3() }
+  });
+  const ready = Promise.all([...images.values()].map(img => img.decode()));
+  return {
+    maps, ready,
+    draw(renderer, targets, index) {
+      const { image, tint } = maps.get(index);
+      const texture = new THREE.Texture(image);
+      texture.flipY = false;
+      texture.generateMipmaps = false;
+      texture.minFilter = THREE.LinearFilter;
+      texture.needsUpdate = true;
+      pass.uniforms.uSource.value = texture;
+      pass.uniforms.uTint.value.fromArray(tint);
+      for (let channel = 0; channel < 3; channel++) {
+        pass.uniforms.uOutput.value = channel;
+        pass.render(renderer, targets[channel], index);
+      }
+      texture.dispose();
+    },
+    dispose() { pass.dispose(); }
+  };
+}

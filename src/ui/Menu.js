@@ -23,7 +23,7 @@ const BIND_ORDER = [
 ];
 
 export class Menu {
-  constructor(root, { audio, renderer }) {
+  constructor(root, { audio, renderer, albedo }) {
     this.root = root;
     this.audio = audio;
     this.el = document.createElement('div');
@@ -53,7 +53,7 @@ export class Menu {
     deployment.className = 'loadout';
     this.el.prepend(deployment);
     this.loadout = new Loadout(deployment, {
-      renderer, audio,
+      renderer, audio, albedo,
       deploy: () => {
         this.audio?.playUI('click');
         this.onStart?.();
@@ -176,8 +176,8 @@ export class Menu {
     body.appendChild(this._group('Display', [
       this._slider('Quality', 1, 10, 1, Settings.qualityLevel,
         (v) => this._set('quality', v),
-        (v) => `${v}${v === 4 ? ' (ultra)' : ''}${v >= 5 ? ` · ${QUALITY_LEVELS[v - 1].renderScale}x` : ''}`,
-        'Higher levels sharpen the image but reduce frame rate. Reload when switching between levels 1–5 and 6–10.'),
+        (v) => `${v}${v === 3 ? ' · Native' : v === 4 ? ' (ultra)' : ''}${v >= 5 ? ` · ${QUALITY_LEVELS[v - 1].renderScale}x` : ''}`,
+        'Level 3 targets 60 FPS at native resolution. Level 4 adds temporal smoothing, ambient occlusion and finer shadows.'),
       this._slider('Field of view', 70, 110, 1, Settings.data.fov,
         (v) => this._set('fov', v), (v) => `${v}°`),
       this._slider('Viewmodel FOV', 50, 80, 1, Settings.data.viewmodelFov,

@@ -518,6 +518,7 @@ void main(){
 `;
 
 export const COMPOSITE_FRAG = /* glsl */`
+uniform bool uEdgeFilter;
 ${GLSL_NOISE}
 uniform sampler2D uColor;
 uniform sampler2D uBloom;
@@ -606,12 +607,16 @@ void main(){
     vec2 t = 1.0/uResolution;
     vec3 blur = texture(uColor, uv + vec2(t.x,0)).rgb + texture(uColor, uv - vec2(t.x,0)).rgb
               + texture(uColor, uv + vec2(0,t.y)).rgb + texture(uColor, uv - vec2(0,t.y)).rgb;
-    hdr += (hdr - blur*0.25) * uSharpen;
+    vec3 detail = hdr - blur * .25;
+    // Reuse the sharpen taps to soften hard silhouette edges at 1:1.
+    float contrast = abs(luma(detail)) / (.12 + luma(hdr));
+    float edge = uEdgeFilter ? smoothstep(.12, .41, contrast) : 0.;
+    hdr += detail * mix(uSharpen, -.38, edge);
     hdr = max(hdr, vec3(0.0));
   }
 
   vec3 bloom = texture(uBloom, uv).rgb;
-  float dirt = 0.55 + 0.45 * fbm(uv * vec2(7.0, 4.0), 3, 0.6);
+  float dirt = uEdgeFilter ? 1. : 0.55 + 0.45 * fbm(uv * vec2(7.0, 4.0), 3, 0.6);
   hdr = hdr * exposure + bloom * uBloomStrength * mix(1.0, dirt, uLensDirt);
 
   vec3 col = agx(hdr);
@@ -699,13 +704,6 @@ void main(){
   else { c = texture(uColor, vUv).rgb; }
   outColor = vec4(c, 1.0);
 }
-`;
-
-export const BLIT_FRAG = /* glsl */`
-uniform sampler2D uSource;
-in vec2 vUv;
-layout(location = 0) out vec4 outColor;
-void main(){ outColor = texture(uSource, vUv); }
 `;
 
 export { DEPTH_UTILS };

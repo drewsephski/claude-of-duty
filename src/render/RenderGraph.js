@@ -7,7 +7,7 @@ import {
   COMBINE_FRAG, GTAO_FRAG, AO_BLUR_FRAG, AO_TEMPORAL_FRAG, TAA_FRAG,
   TILE_MAX_FRAG, TILE_DILATE_FRAG, MOTION_BLUR_FRAG,
   BLOOM_PREFILTER_FRAG, BLOOM_DOWN_FRAG, BLOOM_UP_FRAG,
-  LUMINANCE_FRAG, LUMINANCE_DOWN_FRAG, EXPOSURE_FRAG, COMPOSITE_FRAG, BLIT_FRAG, DEBUG_FRAG
+  LUMINANCE_FRAG, LUMINANCE_DOWN_FRAG, EXPOSURE_FRAG, COMPOSITE_FRAG, DEBUG_FRAG
 } from './shaders/post.glsl.js';
 
 export const DEBUG_VIEWS = [
@@ -42,6 +42,7 @@ export class RenderGraph {
   constructor(renderer, quality) {
     this.renderer = renderer;
     this.quality = quality;
+    this.underLoad = false;
     this.width = 1;
     this.height = 1;
     this.renderWidth = 1;
@@ -72,6 +73,7 @@ export class RenderGraph {
 
     // ---- shared lighting uniforms, referenced by every scene material
     this.lightUniforms = {
+      uForward: { value: false },
       uSunDirection: { value: this.sky.sunDirection },
       uSunColor: { value: new THREE.Vector3(1, 1, 1) },
       uSkySH: { value: Array.from({ length: 9 }, () => new THREE.Vector3()) },
@@ -180,6 +182,7 @@ export class RenderGraph {
     });
 
     this.compositePass = new FullscreenPass(COMPOSITE_FRAG, {
+      uEdgeFilter: { value: false },
       uColor: { value: null }, uBloom: { value: null }, uExposure: { value: null },
       uLut: { value: this.lut.texture }, uResolution: { value: new THREE.Vector2() },
       uTime: { value: 0 }, uBloomStrength: { value: 0.05 }, uVignette: { value: 0.5 },
@@ -189,7 +192,6 @@ export class RenderGraph {
       uExposureOverride: { value: 0 }, uLensDirt: { value: 0.35 }
     });
 
-    this.blitPass = new FullscreenPass(BLIT_FRAG, { uSource: { value: null } });
 
     this.debugPass = new FullscreenPass(DEBUG_FRAG, {
       uColor: { value: null }, uNormal: { value: null }, uVelocity: { value: null },
@@ -202,6 +204,7 @@ export class RenderGraph {
 
   setQuality(quality) {
     this.quality = quality;
+    this.underLoad = false;
     this.shadows.setResolution(quality.shadowResolution);
     this.shadows.cascadeCount = Math.min(quality.shadowCascades, this.shadows.cameras.length);
     this.lightUniforms.uCascadeCount.value = this.shadows.cascadeCount;
@@ -217,7 +220,7 @@ export class RenderGraph {
     height = Math.max(2, Math.floor(height));
     const rw = Math.max(2, Math.floor(width * this.renderScale));
     const rh = Math.max(2, Math.floor(height * this.renderScale));
-    if (!force && rw === this.renderWidth && rh === this.renderHeight && width === this.width) return;
+    if (!force && rw === this.renderWidth && rh === this.renderHeight && width === this.width && height === this.height) return;
 
     this.width = width;
     this.height = height;
@@ -252,7 +255,14 @@ export class RenderGraph {
     this.gbuffer.textures[0].minFilter = this.gbuffer.textures[0].magFilter = THREE.LinearFilter;
     this.gbuffer.textures[1].minFilter = this.gbuffer.textures[1].magFilter = THREE.LinearFilter;
 
-    this.hdrTarget = new THREE.WebGLRenderTarget(rw, rh, { ...hdrOpts, depthBuffer: true, depthTexture: this.depthTexture });
+    // The native path has no temporal mask in alpha. Packed HDR halves
+    // colour bandwidth while preserving highlights for bloom and exposure.
+    const compact = this.quality.forward && !this.quality.taa
+      && this.renderer.extensions.has('EXT_color_buffer_float');
+    this.hdrTarget = new THREE.WebGLRenderTarget(rw, rh, {
+      ...hdrOpts, depthBuffer: true, depthTexture: this.depthTexture,
+      ...(compact ? { format: THREE.RGBFormat, type: THREE.UnsignedInt101111Type } : {})
+    });
     this.taaTarget = new THREE.WebGLRenderTarget(rw, rh, hdrOpts);
     this.taaHistory = new THREE.WebGLRenderTarget(rw, rh, hdrOpts);
     this.blurTarget = new THREE.WebGLRenderTarget(rw, rh, hdrOpts);
@@ -287,24 +297,26 @@ export class RenderGraph {
     // resolve, so its base is capped at the display size rather than the
     // supersampled one. Twelve targets and twelve passes at 2.56x the pixels
     // bought nothing visible.
-    const bloomBaseW = Math.min(rw, width);
-    const bloomBaseH = Math.min(rh, height);
+    const economical = this.underLoad || this.quality.forward;
+    this.bloomLevels = economical ? 4 : BLOOM_LEVELS;
+    const bloomBaseW = Math.min(rw, width) / (economical ? 2 : 1);
+    const bloomBaseH = Math.min(rh, height) / (economical ? 2 : 1);
     this.bloomTargets = [];
     let bw = Math.max(2, bloomBaseW >> 1), bh = Math.max(2, bloomBaseH >> 1);
-    for (let i = 0; i < BLOOM_LEVELS; i++) {
+    for (let i = 0; i < this.bloomLevels; i++) {
       this.bloomTargets.push(new THREE.WebGLRenderTarget(bw, bh, hdrOpts));
       bw = Math.max(2, bw >> 1);
       bh = Math.max(2, bh >> 1);
     }
     this.bloomUpTargets = [];
     bw = Math.max(2, bloomBaseW >> 1); bh = Math.max(2, bloomBaseH >> 1);
-    for (let i = 0; i < BLOOM_LEVELS; i++) {
+    for (let i = 0; i < this.bloomLevels - 1; i++) {
       this.bloomUpTargets.push(new THREE.WebGLRenderTarget(bw, bh, hdrOpts));
       bw = Math.max(2, bw >> 1); bh = Math.max(2, bh >> 1);
     }
 
     this.lumTargets = [];
-    let lw = 128;
+    let lw = economical ? 32 : 128;
     while (lw >= 1) {
       this.lumTargets.push(new THREE.WebGLRenderTarget(lw, lw, {
         type: THREE.HalfFloatType, format: THREE.RGBAFormat,
@@ -325,7 +337,7 @@ export class RenderGraph {
     this.exposurePass.uniforms.uReset.value = 1;
     this.taaPass.uniforms.uFirstFrame.value = 1;
 
-    this.sky.resize(rw, rh, this.quality);
+    this.sky.resize(rw, rh, { cloudSteps: this.sky.cloudPass.uniforms.uSteps.value });
   }
 
   _disposeTargets() {
@@ -340,8 +352,18 @@ export class RenderGraph {
   }
 
   setDynamicScale(scale) {
-    scale = THREE.MathUtils.clamp(scale, 0.55, 1.0);
-    if (Math.abs(scale - this.renderScale) < 0.02) return;
+    const q = this.quality;
+    const pressure = scale < q.renderScale && scale <= .85;
+    const heavy = pressure && scale <= .68;
+    // These passes are partially independent of pixel count. Lowering the
+    // viewport alone cannot recover their cost on a busy GPU.
+    const resolution = Math.min(q.shadowResolution, heavy ? 1024 : pressure ? 1536 : Infinity);
+    this.shadows.setResolution(resolution);
+    this.lightUniforms.uShadowTexel.value = 1 / resolution;
+    this.gtaoPass.uniforms.uSamples.value = Math.min(q.aoSamples, heavy ? 4 : pressure ? 7 : Infinity);
+    this.sky.cloudPass.uniforms.uSteps.value = Math.min(q.cloudSteps, heavy ? 12 : pressure ? 22 : Infinity);
+    this.underLoad = pressure;
+    if (Math.abs(scale - this.renderScale) < .001) return;
     this.renderScale = scale;
     this.resize(this.width, this.height, true);
   }
@@ -395,7 +417,7 @@ export class RenderGraph {
   }
 
   /**
-   * @param {object} scenes { world, transparent, viewmodel, viewmodelShadow }
+   * @param {object} scenes { world, transparent, viewmodel }
    */
   render(camera, viewmodelCamera, scenes, dt, options = {}) {
     const renderer = this.renderer;
@@ -419,7 +441,12 @@ export class RenderGraph {
       }
     }
 
-    this.applyJitter(camera);
+    // A single colour attachment avoids four full-resolution writes and
+    // a combine pass. Debug views and motion blur need the full G-buffer.
+    const forward = !!q.forward && !q.taa && !q.aoEnabled && q.motionBlur === 'off' && !this.debugView;
+    u.uForward.value = forward;
+    if (q.taa) this.applyJitter(camera);
+    else this.jitter.set(0, 0, 0, 0);
 
     // ---------------------------------------------------------------- clouds
     this.sky.renderClouds(camera);
@@ -427,74 +454,21 @@ export class RenderGraph {
     // --------------------------------------------------------------- shadows
     this.shadows.update(camera, this.sky.sunDirection);
     this.shadows.render(scenes.world, this.sky.sunDirection);
-    if (scenes.viewmodel && scenes.viewmodel.visible) {
-      _vmCenter.setFromMatrixPosition(scenes.viewmodel.matrixWorld);
-      this.shadows.renderViewmodel(scenes.viewmodel, this.sky.sunDirection, _vmCenter);
-    }
-
-    // ------------------------------------------------------- MRT main pass
-    renderer.setRenderTarget(this.gbuffer);
+    const sceneTarget = forward ? this.hdrTarget : this.gbuffer;
+    renderer.setRenderTarget(sceneTarget);
     renderer.setClearColor(0x000000, 0);
-    renderer.clear(true, true, false);
-
-    // sky first: fills colour + velocity where nothing else writes depth
-    this.sky.renderSky(camera, this.prevViewProjection, this.gbuffer);
-
-    renderer.setRenderTarget(this.gbuffer);
     renderer.autoClear = false;
+    renderer.clear(true, true, false);
     renderer.render(scenes.world, camera);
+    // Draw the sky at the far plane so opaque geometry rejects covered pixels.
+    this.sky.renderSky(camera, this.prevViewProjection, sceneTarget);
 
-    // viewmodel with its own FOV, depth cleared so it never intersects walls
     if (scenes.viewmodel && scenes.viewmodel.visible) {
       renderer.clearDepth();
       renderer.render(scenes.viewmodel, viewmodelCamera);
     }
     renderer.autoClear = true;
-
-    // ------------------------------------------------------------------ GTAO
-    const aoTexel = _v2a.set(1 / this.aoTarget.width, 1 / this.aoTarget.height);
-    if (q.aoEnabled) {
-      const g = this.gtaoPass.uniforms;
-      g.uDepth.value = this.depthTexture;
-      g.uNormal.value = this.gbuffer.textures[2];
-      g.uVelocity.value = this.gbuffer.textures[3];
-      g.uFrameIndex.value = this.frameIndex;
-      g.uProjParams.value.set(camera.near, camera.far);
-      g.uInvProjection.value.copy(camera.projectionMatrixInverse);
-      g.uProjection.value.copy(camera.projectionMatrix);
-      g.uTexelSize.value.copy(aoTexel);
-      _m3.setFromMatrix4(camera.matrixWorldInverse);
-      g.viewMatrix3.value.copy(_m3);
-      this.gtaoPass.render(renderer, this.aoTarget);
-
-      const bu = this.aoBlurPass.uniforms;
-      bu.uTexelSize.value.copy(aoTexel);
-      bu.uAO.value = this.aoTarget.texture;
-      bu.uDirection.value.set(1, 0);
-      this.aoBlurPass.render(renderer, this.aoTargetB);
-      bu.uAO.value = this.aoTargetB.texture;
-      bu.uDirection.value.set(0, 1);
-      this.aoBlurPass.render(renderer, this.aoTarget);
-
-      const at = this.aoTemporalPass.uniforms;
-      at.uAO.value = this.aoTarget.texture;
-      at.uHistory.value = this.aoHistory.texture;
-      at.uVelocity.value = this.gbuffer.textures[3];
-      at.uTexelSize.value.copy(aoTexel);
-      this.aoTemporalPass.render(renderer, this.aoTargetB);
-      const swap = this.aoTarget; this.aoTarget = this.aoTargetB; this.aoTargetB = swap;
-      // keep history in sync
-      this.blitPass.uniforms.uSource.value = this.aoTarget.texture;
-      this.blitPass.render(renderer, this.aoHistory);
-    }
-
-    // --------------------------------------------------------------- combine
-    const c = this.combinePass.uniforms;
-    c.uDirect.value = this.gbuffer.textures[0];
-    c.uAmbient.value = this.gbuffer.textures[1];
-    c.uAO.value = q.aoEnabled ? this.aoTarget.texture : _whiteTexture();
-    c.uAOStrength.value = q.aoEnabled ? 1.0 : 0.0;
-    this.combinePass.render(renderer, this.hdrTarget);
+    if (!forward) this._combineLighting(camera, q);
 
     // ----------------------------------------- forward transparents + effects
     if (scenes.transparent && scenes.transparent.children.length) {
@@ -522,14 +496,15 @@ export class RenderGraph {
       t.uTexelSize.value.set(1 / this.renderWidth, 1 / this.renderHeight);
       t.uBlend.value = 0.9;
       this.taaPass.render(renderer, this.taaTarget);
-      this.blitPass.uniforms.uSource.value = this.taaTarget.texture;
-      this.blitPass.render(renderer, this.taaHistory);
+      const previous = this.taaHistory;
+      this.taaHistory = this.taaTarget;
+      this.taaTarget = previous;
       t.uFirstFrame.value = 0;
-      colorTex = this.taaTarget.texture;
+      colorTex = this.taaHistory.texture;
     }
 
     // ----------------------------------------------------------- motion blur
-    if (q.motionBlur !== 'off') {
+    if (!this.underLoad && q.motionBlur !== 'off') {
       const strength = q.motionBlur === 'high' ? 0.8 : 0.45;
       const tm = this.tileMaxPass.uniforms;
       tm.uVelocity.value = this.gbuffer.textures[3];
@@ -555,15 +530,19 @@ export class RenderGraph {
     }
 
     // -------------------------------------------------------------- exposure
-    const lum = this.luminancePass.uniforms;
-    lum.uColor.value = colorTex;
-    lum.uTexelSize.value.set(1 / this.renderWidth, 1 / this.renderHeight);
-    this.luminancePass.render(renderer, this.lumTargets[0]);
-    for (let i = 1; i < this.lumTargets.length; i++) {
-      const ld = this.luminanceDownPass.uniforms;
-      ld.uSource.value = this.lumTargets[i - 1].texture;
-      ld.uTexelSize.value.set(1 / this.lumTargets[i - 1].width, 1 / this.lumTargets[i - 1].height);
-      this.luminanceDownPass.render(renderer, this.lumTargets[i]);
+    // The adapted exposure still integrates each frame. Reuse the last
+    // luminance sample between marches on the fast path.
+    if (!forward || this.exposurePass.uniforms.uReset.value || (this.frameIndex & 3) === 0) {
+      const lum = this.luminancePass.uniforms;
+      lum.uColor.value = colorTex;
+      lum.uTexelSize.value.set(1 / this.renderWidth, 1 / this.renderHeight);
+      this.luminancePass.render(renderer, this.lumTargets[0]);
+      for (let i = 1; i < this.lumTargets.length; i++) {
+        const ld = this.luminanceDownPass.uniforms;
+        ld.uSource.value = this.lumTargets[i - 1].texture;
+        ld.uTexelSize.value.set(1 / this.lumTargets[i - 1].width, 1 / this.lumTargets[i - 1].height);
+        this.luminanceDownPass.render(renderer, this.lumTargets[i]);
+      }
     }
     const src = this.exposureTargets[this.exposureIndex];
     const dst = this.exposureTargets[1 - this.exposureIndex];
@@ -596,26 +575,27 @@ export class RenderGraph {
       bp.uColor.value = colorTex;
       bp.uExposure.value = exposureTex;
       this.bloomPrefilterPass.render(renderer, this.bloomTargets[0]);
-      for (let i = 1; i < BLOOM_LEVELS; i++) {
+      for (let i = 1; i < this.bloomLevels; i++) {
         const bd = this.bloomDownPass.uniforms;
         bd.uSource.value = this.bloomTargets[i - 1].texture;
         bd.uTexelSize.value.set(1 / this.bloomTargets[i - 1].width, 1 / this.bloomTargets[i - 1].height);
         bd.uKaris.value = i === 1 ? 1 : 0;
         this.bloomDownPass.render(renderer, this.bloomTargets[i]);
       }
-      this.blitPass.uniforms.uSource.value = this.bloomTargets[BLOOM_LEVELS - 1].texture;
-      this.blitPass.render(renderer, this.bloomUpTargets[BLOOM_LEVELS - 1]);
-      for (let i = BLOOM_LEVELS - 2; i >= 0; i--) {
+      let smaller = this.bloomTargets[this.bloomLevels - 1];
+      for (let i = this.bloomLevels - 2; i >= 0; i--) {
         const bu2 = this.bloomUpPass.uniforms;
-        bu2.uSource.value = this.bloomUpTargets[i + 1].texture;
+        bu2.uSource.value = smaller.texture;
         bu2.uPrevious.value = this.bloomTargets[i].texture;
-        bu2.uTexelSize.value.set(1 / this.bloomUpTargets[i + 1].width, 1 / this.bloomUpTargets[i + 1].height);
+        bu2.uTexelSize.value.set(1 / smaller.width, 1 / smaller.height);
         this.bloomUpPass.render(renderer, this.bloomUpTargets[i]);
+        smaller = this.bloomUpTargets[i];
       }
     }
 
     // ------------------------------------------------------------- composite
     const cp = this.compositePass.uniforms;
+    cp.uEdgeFilter.value = !!q.forward;
     cp.uColor.value = colorTex;
     cp.uBloom.value = q.bloom ? this.bloomUpTargets[0].texture : _blackTexture();
     cp.uExposure.value = exposureTex;
@@ -633,7 +613,7 @@ export class RenderGraph {
       d.uColor.value = colorTex;
       d.uNormal.value = this.gbuffer.textures[2];
       d.uVelocity.value = this.gbuffer.textures[3];
-      d.uAO.value = this.aoTarget.texture;
+      d.uAO.value = this.aoHistory.texture;
       d.uDepth.value = this.depthTexture;
       d.uDirect.value = this.gbuffer.textures[0];
       d.uAmbient.value = this.gbuffer.textures[1];
@@ -653,6 +633,53 @@ export class RenderGraph {
     this.frameIndex++;
   }
 
+  _combineLighting(camera, q) {
+    const renderer = this.renderer;
+    const aoTexel = _v2a.set(1 / this.aoTarget.width, 1 / this.aoTarget.height);
+    if (q.aoEnabled) {
+      const g = this.gtaoPass.uniforms;
+      g.uDepth.value = this.depthTexture;
+      g.uNormal.value = this.gbuffer.textures[2];
+      g.uVelocity.value = this.gbuffer.textures[3];
+      g.uFrameIndex.value = this.frameIndex;
+      g.uProjParams.value.set(camera.near, camera.far);
+      g.uInvProjection.value.copy(camera.projectionMatrixInverse);
+      g.uProjection.value.copy(camera.projectionMatrix);
+      g.uTexelSize.value.copy(aoTexel);
+      _m3.setFromMatrix4(camera.matrixWorldInverse);
+      g.viewMatrix3.value.copy(_m3);
+      this.gtaoPass.render(renderer, this.aoTarget);
+
+      const bu = this.aoBlurPass.uniforms;
+      bu.uTexelSize.value.copy(aoTexel);
+      bu.uAO.value = this.aoTarget.texture;
+      bu.uDirection.value.set(1, 0);
+      this.aoBlurPass.render(renderer, this.aoTargetB);
+      bu.uAO.value = this.aoTargetB.texture;
+      bu.uDirection.value.set(0, 1);
+      this.aoBlurPass.render(renderer, this.aoTarget);
+
+      const at = this.aoTemporalPass.uniforms;
+      at.uAO.value = this.aoTarget.texture;
+      at.uHistory.value = this.aoHistory.texture;
+      at.uVelocity.value = this.gbuffer.textures[3];
+      at.uTexelSize.value.copy(aoTexel);
+      this.aoTemporalPass.render(renderer, this.aoTargetB);
+      // Rotate completed targets into history without copying their pixels.
+      const oldHistory = this.aoHistory;
+      this.aoHistory = this.aoTargetB;
+      this.aoTargetB = oldHistory;
+    }
+
+    // --------------------------------------------------------------- combine
+    const c = this.combinePass.uniforms;
+    c.uDirect.value = this.gbuffer.textures[0];
+    c.uAmbient.value = this.gbuffer.textures[1];
+    c.uAO.value = q.aoEnabled ? this.aoHistory.texture : _whiteTexture();
+    c.uAOStrength.value = q.aoEnabled ? 1.0 : 0.0;
+    this.combinePass.render(renderer, this.hdrTarget);
+  }
+
   dispose() {
     this._disposeTargets();
     this.shadows.dispose();
@@ -662,7 +689,7 @@ export class RenderGraph {
       this.combinePass, this.gtaoPass, this.aoBlurPass, this.aoTemporalPass, this.taaPass,
       this.tileMaxPass, this.tileDilatePass, this.motionBlurPass, this.bloomPrefilterPass,
       this.bloomDownPass, this.bloomUpPass, this.luminancePass, this.luminanceDownPass,
-      this.exposurePass, this.compositePass, this.blitPass, this.debugPass
+      this.exposurePass, this.compositePass, this.debugPass
     ]) p.dispose();
   }
 }
@@ -685,4 +712,3 @@ function _blackTexture() {
 
 const _v2a = new THREE.Vector2();
 const _m3 = new THREE.Matrix3();
-const _vmCenter = new THREE.Vector3();

@@ -131,7 +131,15 @@ export class ClothSystem {
 
     this.count = vCount;
     this.basePos = new Float32Array(pos);
-    this.phase = new Float32Array(phase);
+    // Split sin(time + offset) into fixed spatial coefficients and six
+    // shared time terms. A moving vertex no longer needs three trig calls.
+    this.waves = new Float32Array(vCount * 6);
+    for (let i = 0; i < vCount; i++) {
+      const x = pos[i * 3], z = pos[i * 3 + 2], p = phase[i];
+      const a = p + x * .22 + z * .17, b = p * 1.7 - z * .35, c = p * .6 + x * .9;
+      this.waves.set([Math.cos(a) * .6, Math.sin(a) * .6, Math.cos(b) * .28,
+        Math.sin(b) * .28, Math.cos(c) * .12, Math.sin(c) * .12], i * 6);
+    }
     this.weight = new Float32Array(weight);
     this.axis = new Float32Array(axis);
 
@@ -167,7 +175,10 @@ export class ClothSystem {
     this.time = time;
     const base = this.basePos;
     const out = this.positionAttr.array;
-    const ph = this.phase;
+    const waveData = this.waves;
+    const s1 = Math.sin(time * 1.35), c1 = Math.cos(time * 1.35);
+    const s2 = Math.sin(time * 2.7), c2 = Math.cos(time * 2.7);
+    const s3 = Math.sin(time * 5.1), c3 = Math.cos(time * 5.1);
     const wt = this.weight;
     const ax = this.axis;
 
@@ -190,11 +201,10 @@ export class ClothSystem {
         out[i3] = bx; out[i3 + 1] = by; out[i3 + 2] = bz;
         continue;
       }
-      const p = ph[i];
-      const wave =
-        Math.sin(time * 1.35 + p + bx * 0.22 + bz * 0.17) * 0.6 +
-        Math.sin(time * 2.7 + p * 1.7 - bz * 0.35) * 0.28 +
-        Math.sin(time * 5.1 + p * 0.6 + bx * 0.9) * 0.12;
+      const k = i * 6;
+      const wave = s1 * waveData[k] + c1 * waveData[k + 1]
+        + s2 * waveData[k + 2] + c2 * waveData[k + 3]
+        + s3 * waveData[k + 4] + c3 * waveData[k + 5];
       const amount = wave * w * strength * 0.035;
 
       let dx = ax[i3] * amount;

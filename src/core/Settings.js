@@ -32,10 +32,11 @@ export const QUALITY_LEVELS = [
     cloudSteps: 20, particleDensity: 0.7, motionBlur: 'low', bloom: true, taa: true,
     contactShadows: true, decalBudget: 160, maxRigidBodies: 140, heatHaze: true, sharpen: 0.32
   },
-  { // 3
-    renderScale: 1.0, shadowResolution: 2048, shadowCascades: 4, aoSamples: 9, aoEnabled: true,
-    cloudSteps: 30, particleDensity: 1.0, motionBlur: 'low', bloom: true, taa: true,
-    contactShadows: true, decalBudget: 256, maxRigidBodies: 200, heatHaze: true, sharpen: 0.32
+  { // 3 — native forward rendering with edge filtering in the final pass
+    renderScale: 1, shadowResolution: 1024, shadowCascades: 4, aoSamples: 4, aoEnabled: false,
+    cloudSteps: 14, particleDensity: 1, motionBlur: 'off', bloom: true, taa: false,
+    contactShadows: true, decalBudget: 256, maxRigidBodies: 200, heatHaze: true, sharpen: .16,
+    forward: true
   },
   { // 4 — the old "ultra"
     renderScale: 1.0, shadowResolution: 3072, shadowCascades: 4, aoSamples: 12, aoEnabled: true,
@@ -98,19 +99,14 @@ const QUALITY_ALIAS = { low: 1, medium: 2, high: 3, ultra: 4 };
 
 /** Accepts a 1-10 level or one of the legacy names. */
 export function resolveQualityLevel(value) {
-  const n = typeof value === 'number' ? value : QUALITY_ALIAS[value];
+  const n = typeof value === 'number' ? value : QUALITY_ALIAS[value] ?? Number(value);
   if (!n || Number.isNaN(n)) return 3;
   return Math.min(QUALITY_LEVELS.length, Math.max(1, Math.round(n)));
 }
 
 const DEFAULTS = {
-  // 1-10; 4 is the old "ultra". Legacy names still resolve.
-  //
-  // 4 is the default: it is the best-looking level that still renders at
-  // native resolution, so it costs no supersampling and dynamic resolution can
-  // pull it down if a machine struggles. 5 and up are an explicit choice to
-  // spend, not something anyone should land on without asking for it.
-  quality: 4,
+  // Start at one render pixel per canvas pixel. Keep saved preferences.
+  quality: 3,
   sensitivity: 0.9,
   adsMultiplier: 0.72,
   fov: 90,
@@ -118,7 +114,7 @@ const DEFAULTS = {
   invertY: false,
   masterVolume: 0.85,
   musicless: true,
-  dynamicResolution: true,
+  dynamicResolution: false,
   filmGrain: 0.35,
   chromaticAberration: 0.4,
   vignette: 0.5,

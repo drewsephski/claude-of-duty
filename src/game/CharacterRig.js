@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { BONE, BONE_COUNT, BONE_LENGTH } from './CharacterGeometry.js';
+import { Footwork } from './Footwork.js';
 import { RD } from '../physics/Ragdoll.js';
 import { damp } from '../core/Spring.js';
 
@@ -41,7 +42,7 @@ function solveIK(root, end, l1, l2, poleDir, out) {
   _d.subVectors(end, root);
   let dist = _d.length();
   const maxReach = (l1 + l2) * 0.999;
-  if (dist > maxReach) { dist = maxReach; _d.setLength(maxReach); end = _tmpEnd.copy(root).add(_d); }
+  if (dist > maxReach) { dist = maxReach; _d.setLength(maxReach); }
   if (dist < 1e-4) { dist = 1e-4; _d.set(0, -1e-4, 0); }
   _d.multiplyScalar(1 / dist);
 
@@ -63,14 +64,24 @@ function solveIK(root, end, l1, l2, poleDir, out) {
 }
 
 export class CharacterRig {
-  constructor() {
+  constructor(groundAt = (x, z) => 0) {
     this.joints = [];
     for (let i = 0; i < JOINT_COUNT; i++) this.joints.push(new THREE.Vector3());
     this.matrices = [];
     for (let i = 0; i < BONE_COUNT; i++) this.matrices.push(new THREE.Matrix4());
 
     this.root = new THREE.Vector3();
+    this.feet = [new Footwork(-1), new Footwork(1)];
+    this.groundAt = groundAt;
+    this._weapon = new THREE.Matrix4();
+    this._aimDir = new THREE.Vector3(0, 0, -1);
+    this.hitLean = new THREE.Vector3();
+    this.reset();
+  }
+
+  reset() {
     this.yaw = 0;
+    this.turnLag = 0;
     this.pitch = 0;
     this.stanceHeight = STANCE_HEIGHT.stand;
 
@@ -85,16 +96,11 @@ export class CharacterRig {
     this.torsoTwist = 0;
     this.aimBlend = 1;      // 1 = weapon up at the shoulder, 0 = lowered
     this.fireKick = 0;
+    this.magTravel = 0;
     this.reloadPhase = -1;
-    this.hitLean = new THREE.Vector3();
-    this.footPlant = [0, 0];
-
-    // Ground probe results, filled by the owner before update().
-    this.groundL = 0;
-    this.groundR = 0;
-
-    this._weapon = new THREE.Matrix4();
-    this._aimDir = new THREE.Vector3(0, 0, -1);
+    this.hitLean.set(0, 0, 0);
+    this.strideLength = 1;
+    for (const foot of this.feet) foot.reset();
   }
 
   /**
@@ -105,12 +111,19 @@ export class CharacterRig {
    * @param opts.pitch      aim pitch
    * @param opts.stance     'stand' | 'crouch' | 'prone'
    * @param opts.aiming     weapon shouldered
+   * @param {number} [opts.reloadPhase] fraction of reload, or -1
    */
   update(dt, opts) {
     const vel = opts.velocity;
     const planar = Math.hypot(vel.x, vel.z);
-    _travel.set(vel.x, 0, vel.z);
+    this.reloadPhase = opts.reloadPhase ?? -1;
     this.speed = damp(this.speed, planar, 12, dt);
+    // Absorb quick changes of facing in the shoulders. Spawn snaps and
+    // teleports reset the lag, and crossing +/-pi follows the short arc.
+    const delta = opts.yaw - this.yaw;
+    const turn = Math.atan2(Math.sin(delta), Math.cos(delta));
+    const lag = Math.abs(turn) > .8 ? 0 : THREE.MathUtils.clamp(this.turnLag + turn, -.34, .34);
+    this.turnLag = damp(lag, 0, 10, dt);
     this.yaw = opts.yaw;
     this.pitch = damp(this.pitch, opts.pitch, 16, dt);
 
@@ -118,10 +131,10 @@ export class CharacterRig {
     this.stanceHeight = damp(this.stanceHeight, targetHeight, 9, dt);
     this.aimBlend = damp(this.aimBlend, opts.aiming ? 1 : 0.35, 8, dt);
 
-    // Stride frequency scales with the square root of speed the way real gait
+    // Stride length grows with speed the way real gait
     // does: doubling speed lengthens the stride more than it quickens it.
-    const strideLen = 1.05 + Math.min(planar, 7) * 0.14;
-    const freq = planar > 0.05 ? planar / strideLen : 0;
+    this.strideLength = .83 + Math.min(this.speed, 6) * .135;
+    const freq = this.speed > .05 ? this.speed / this.strideLength : 0;
     this.cycle = (this.cycle + freq * dt) % 1;
     this.strideScale = damp(this.strideScale, Math.min(planar / 5.2, 1), 7, dt);
 
@@ -132,11 +145,11 @@ export class CharacterRig {
     this.lean = damp(this.lean, THREE.MathUtils.clamp(fwdSpeed * 0.035, -0.12, 0.22), 6, dt);
     this.leanSide = damp(this.leanSide, THREE.MathUtils.clamp(-sideSpeed * 0.030, -0.16, 0.16), 6, dt);
 
-    this.fireKick = Math.max(0, this.fireKick - dt * 7);
+    this.fireKick = damp(this.fireKick, 0, 19, dt);
     this.hitLean.multiplyScalar(Math.max(0, 1 - dt * 5));
 
     this.fallen = false;
-    this._solvePose(dt);
+    this._solvePose(dt, vel);
     this._buildMatrices();
   }
 
@@ -146,7 +159,7 @@ export class CharacterRig {
     this.hitLean.z += dirZ * amount;
   }
 
-  _solvePose(dt) {
+  _solvePose(dt, velocity) {
     const J = this.joints;
     const yaw = this.yaw;
     const cy = Math.cos(yaw), sy = Math.sin(yaw);
@@ -156,28 +169,32 @@ export class CharacterRig {
     const up = _up.set(0, 1, 0);
 
     const cycle = this.cycle * Math.PI * 2;
-    const bounce = Math.sin(cycle * 2) * 0.022 * this.strideScale;
-    const sway = Math.sin(cycle) * 0.020 * this.strideScale;
+    const bounce = (-.048 - Math.cos(cycle * 2) * .029) * this.strideScale;
+    const sway = -Math.sin(cycle) * .026 * this.strideScale;
     this.bobY = damp(this.bobY, bounce, 20, dt);
 
     // ------------------------------------------------------------- torso
-    this.breathPhase += dt * 2.8;
+    this.breathPhase += dt * (1.57 + this.strideScale * 1.6);
     const breathing = Math.sin(this.breathPhase);
+    const crouch = 1 - THREE.MathUtils.smoothstep(this.stanceHeight, .55, .86);
+    const spinePitch = this.lean + .10 * this.aimBlend + .28 * crouch - breathing * .009;
     const hipY = this.root.y + this.stanceHeight + this.bobY + breathing * 0.004 - this.fireKick * 0.012;
     _pelvis.copy(this.root)
       .addScaledVector(right, sway)
+      .addScaledVector(fwd, -.137 * crouch)
       .setY(hipY);
     J[RD.PELVIS].copy(_pelvis);
 
     // Chest sits above the pelvis, leaning with acceleration and counter-
     // rotating against the stride so the shoulders swing opposite the hips.
-    const twistTarget = -Math.sin(cycle) * 0.20 * this.strideScale + this.aimBlend * 0.18;
+    const twistTarget = Math.cos(cycle) * .18 * this.strideScale + this.aimBlend * .27 - this.turnLag * .72;
     this.torsoTwist = damp(this.torsoTwist, twistTarget, 12, dt);
     const spineLen = BONE_LENGTH[BONE.PELVIS];
     _chest.copy(_pelvis)
-      .addScaledVector(up, spineLen * Math.cos(this.lean))
-      .addScaledVector(fwd, spineLen * Math.sin(this.lean) + this.hitLean.z * 0.1)
-      .addScaledVector(right, spineLen * Math.sin(this.leanSide) + this.hitLean.x * 0.1);
+      .addScaledVector(up, spineLen * Math.cos(spinePitch))
+      .addScaledVector(fwd, spineLen * Math.sin(spinePitch))
+      .addScaledVector(right, spineLen * Math.sin(this.leanSide))
+      .addScaledVector(this.hitLean, .14);
     J[RD.CHEST].copy(_chest);
 
     const neckLen = BONE_LENGTH[BONE.CHEST];
@@ -196,50 +213,23 @@ export class CharacterRig {
 
     // Shoulders and hips as offsets from their spine joints, twisted.
     const shoulderTwist = this.torsoTwist;
-    const hipTwist = -this.torsoTwist * 0.6;
-    _offset(J[RD.SHOULDER_L], _chest, right, fwd, up, -SHOULDER_X, 0.15, shoulderTwist);
-    _offset(J[RD.SHOULDER_R], _chest, right, fwd, up, SHOULDER_X, 0.15, shoulderTwist);
+    const hipTwist = -this.torsoTwist * .6 - this.turnLag;
+    const roll = (.012 * Math.sin(cycle - .32) * this.strideScale + .026 * this.turnLag)
+      * (1 - .6 * this.aimBlend);
+    _offset(J[RD.SHOULDER_L], _chest, right, fwd, up, -SHOULDER_X, .15 - roll, shoulderTwist);
+    _offset(J[RD.SHOULDER_R], _chest, right, fwd, up, SHOULDER_X, .15 + roll, shoulderTwist);
     _offset(J[RD.HIP_L], _pelvis, right, fwd, up, -HIP_X, 0.0, hipTwist);
     _offset(J[RD.HIP_R], _pelvis, right, fwd, up, HIP_X, 0.0, hipTwist);
 
     // ------------------------------------------------------------- legs
     const legLen = BONE_LENGTH[BONE.THIGH_L];
     const shinLen = BONE_LENGTH[BONE.SHIN_L];
-    // Follow the travel vector when sidestepping and backing up.
-    const strideDist = 0.35 * this.strideScale;
-    if (_travel.lengthSq() < 0.01) _travel.copy(fwd);
-    else _travel.normalize();
-    const lift = 0.20 * this.strideScale;
-
     for (let s = 0; s < 2; s++) {
       const sign = s === 0 ? -1 : 1;
       const hip = s === 0 ? J[RD.HIP_L] : J[RD.HIP_R];
       const knee = s === 0 ? J[RD.KNEE_L] : J[RD.KNEE_R];
       const foot = s === 0 ? J[RD.FOOT_L] : J[RD.FOOT_R];
-      const phase = cycle + (s === 0 ? 0 : Math.PI);
-
-      // Stride: the foot travels forward through the air quickly and back
-      // along the ground slowly, which is what reads as "planted".
-      const swing = Math.sin(phase);
-      const airborne = Math.max(0, Math.sin(phase + Math.PI * 0.5));
-      const height = Math.pow(airborne, 1.6) * lift;
-      this.footPlant[s] = 1 - airborne;
-
-      const groundY = s === 0 ? this.groundL : this.groundR;
-      _footTarget.copy(this.root)
-        .addScaledVector(right, sign * HIP_X * 0.92)
-        .addScaledVector(_travel, swing * strideDist)
-        .setY(Math.max(groundY, this.root.y - 0.15) + height + 0.045);
-
-      // Idle stance widens and settles slightly instead of standing rigid.
-      if (this.strideScale < 0.02) {
-        _footTarget.copy(this.root)
-          .addScaledVector(right, sign * HIP_X * (1.58 + (1 - this.stanceHeight) * 0.4))
-          .addScaledVector(fwd, sign * -0.13)
-          .setY(groundY + 0.045);
-      }
-
-      foot.copy(_footTarget);
+      this.feet[s].place(foot, this, fwd, right, velocity, dt);
       // Knees point forward and slightly outward.
       _poleTmp.copy(fwd).addScaledVector(right, sign * 0.25).normalize();
       solveIK(hip, foot, legLen, shinLen, _poleTmp, knee);
@@ -250,24 +240,38 @@ export class CharacterRig {
     // solved onto it. Doing it in this order guarantees the grip never slides.
     const shoulderMid = _shoulderMid.copy(J[RD.SHOULDER_L]).add(J[RD.SHOULDER_R]).multiplyScalar(0.5);
     const aimed = this.aimBlend;
+    const t = this.reloadPhase;
+    const reload = t < 0 ? 0 : Math.sin(Math.PI * t);
+    const { smoothstep } = THREE.MathUtils;
+    const reach = smoothstep(t, .03, .22) * (1 - smoothstep(t, .72, .96));
+    const draw = smoothstep(t, .24, .43) * (1 - smoothstep(t, .48, .71));
+    // Relax the rifle across the chest during patrol. A heavy muzzle lags
+    // the supporting shoulder. Settle before the AI can fire or reload.
+    const lowReady = (1 - smoothstep(aimed, .35, .76)) * (1 - smoothstep(reload, 0, .45));
+    const swing = Math.sin(cycle - .44) * this.strideScale * lowReady;
     const gunLocal = _gunPos.copy(shoulderMid)
-      .addScaledVector(right, THREE.MathUtils.lerp(0.16, 0.035, aimed))
-      .addScaledVector(up, THREE.MathUtils.lerp(-0.16, 0.008, aimed))
-      .addScaledVector(fwd, THREE.MathUtils.lerp(0.14, 0.22, aimed) - this.fireKick * 0.05);
+      .addScaledVector(right, THREE.MathUtils.lerp(.13, .062, aimed) - .049 * reload + .023 * swing)
+      .addScaledVector(up, THREE.MathUtils.lerp(-.14, .032, aimed) + .048 * reload)
+      .addScaledVector(fwd, THREE.MathUtils.lerp(.16, .205, aimed) - this.fireKick * .038);
 
     // Weapon orientation: yaw with the body, pitch with the aim, plus a small
     // muzzle rise from recoil.
-    const gunPitch = this.pitch * THREE.MathUtils.lerp(0.55, 1.0, aimed) + this.fireKick * 0.18;
+    const gunPitch = this.pitch * THREE.MathUtils.lerp(0.55, 1.0, aimed) + this.fireKick * .052 + reload * .38
+      - lowReady * (.29 + .18 * this.strideScale) + .038 * swing;
     _aimDir.copy(fwd).multiplyScalar(Math.cos(gunPitch)).addScaledVector(up, Math.sin(gunPitch)).normalize();
+    _aimDir.applyAxisAngle(up, lowReady * (.17 - .46 * this.turnLag) + swing * .095);
     this._aimDir.copy(_aimDir);
 
     const gunRight = _gunRight.crossVectors(_aimDir, up).normalize();
+    gunRight.applyAxisAngle(_aimDir, reload * .67 + lowReady * .19 + swing * .068);
     const gunUp = _gunUp.crossVectors(gunRight, _aimDir).normalize();
 
     // Hand anchors in weapon space (matching the viewmodel's grip landmarks).
     _handR.copy(gunLocal).addScaledVector(_aimDir, 0.055).addScaledVector(gunUp, -0.085);
-    _handL.copy(gunLocal).addScaledVector(_aimDir, 0.30).addScaledVector(gunUp, -0.055)
-      .addScaledVector(gunRight, -0.02);
+    _handL.copy(gunLocal).addScaledVector(_aimDir, .263 - reach * .118)
+      .addScaledVector(gunUp, -.044 - .082 * reach - .16 * draw)
+      .addScaledVector(gunRight, -.024 - .083 * draw);
+    this.magTravel = draw;
     J[RD.HAND_R].copy(_handR);
     J[RD.HAND_L].copy(_handL);
 
@@ -318,6 +322,7 @@ export class CharacterRig {
 
     const refFwd = _refFwd.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
 
+    _headRight.set(-refFwd.z, 0, refFwd.x);
     // Once the body tips over, derive roll from the shoulder and hip lines.
     // The standing yaw alone becomes singular on a face-down landing.
     _shoulders.subVectors(J[RD.SHOULDER_R], J[RD.SHOULDER_L]).normalize();
@@ -327,7 +332,9 @@ export class CharacterRig {
       _boneDir.subVectors(J[to], J[from]);
       if (_boneDir.lengthSq() < 1e-10) _boneDir.set(0, 1, 0); else _boneDir.normalize();
       if (bone <= BONE.HEAD) {
-        const axis = bone === BONE.PELVIS ? _hips : _shoulders;
+        // Keep the eyes downrange while the shoulders twist during a stride.
+        let axis = bone === BONE.PELVIS ? _hips : _shoulders;
+        if (bone === BONE.HEAD && !this.fallen) axis = _headRight;
         _basisX.copy(axis).addScaledVector(_boneDir, -axis.dot(_boneDir));
       } else {
         _basisX.crossVectors(refFwd, _boneDir);
@@ -343,18 +350,25 @@ export class CharacterRig {
     // Hands and feet inherit their parent's frame with the joint as origin.
     _copyFrame(this.matrices[BONE.HAND_L], this.matrices[BONE.FOREARM_L], J[RD.HAND_L]);
     _copyFrame(this.matrices[BONE.HAND_R], this.matrices[BONE.FOREARM_R], J[RD.HAND_R]);
-    for (const [foot, shin, joint] of FEET) {
+    for (const [foot, shin, joint, index] of FEET) {
       const frame = this.matrices[foot];
       if (this.fallen) frame.multiplyMatrices(this.matrices[shin], _upright);
-      else frame.makeRotationY(this.yaw);
+      else {
+        const boot = this.feet[index];
+        frame.makeRotationY(boot.yaw).multiply(_ankle.makeRotationX(boot.pitch));
+      }
       frame.setPosition(J[joint]);
     }
     this.matrices[BONE.WEAPON].copy(this._weapon);
+    const mag = this.matrices[BONE.MAGAZINE].copy(this._weapon);
+    if (!this.fallen && this.magTravel > 0) {
+      mag.multiply(_slide.makeTranslation(-.083 * this.magTravel, -.16 * this.magTravel, 0));
+    }
   }
 
   /** World-space muzzle position and direction for AI fire. */
-  getMuzzle(outPos, outDir) {
-    outPos.set(0, 0, -0.47).applyMatrix4(this._weapon);
+  getMuzzle(outPos, outDir, length = .592) {
+    outPos.set(0, 0, -length).applyMatrix4(this._weapon);
     outDir.copy(this._aimDir);
     return outPos;
   }
@@ -373,21 +387,20 @@ function _copyFrame(out, parent, position) {
   out.setPosition(position);
 }
 
-const FEET = [[BONE.FOOT_L, BONE.SHIN_L, RD.FOOT_L], [BONE.FOOT_R, BONE.SHIN_R, RD.FOOT_R]];
+const FEET = [[BONE.FOOT_L, BONE.SHIN_L, RD.FOOT_L, 0], [BONE.FOOT_R, BONE.SHIN_R, RD.FOOT_R, 1]];
 const _upright = new THREE.Matrix4().makeRotationZ(Math.PI);
-const _travel = new THREE.Vector3();
+const _ankle = new THREE.Matrix4();
+const _slide = new THREE.Matrix4();
 const _shoulders = new THREE.Vector3();
 const _hips = new THREE.Vector3();
 const _d = new THREE.Vector3();
 const _pole = new THREE.Vector3();
-const _tmpEnd = new THREE.Vector3();
 const _fwd = new THREE.Vector3();
 const _right = new THREE.Vector3();
 const _up = new THREE.Vector3();
 const _pelvis = new THREE.Vector3();
 const _chest = new THREE.Vector3();
 const _neck = new THREE.Vector3();
-const _footTarget = new THREE.Vector3();
 const _poleTmp = new THREE.Vector3();
 const _shoulderMid = new THREE.Vector3();
 const _gunPos = new THREE.Vector3();
@@ -397,6 +410,7 @@ const _gunUp = new THREE.Vector3();
 const _negAim = new THREE.Vector3();
 const _handL = new THREE.Vector3();
 const _handR = new THREE.Vector3();
+const _headRight = new THREE.Vector3();
 const _refFwd = new THREE.Vector3();
 const _boneDir = new THREE.Vector3();
 const _basisX = new THREE.Vector3();

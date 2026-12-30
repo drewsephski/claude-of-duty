@@ -1,13 +1,14 @@
 import * as THREE from 'three';
 import { GeometryBuilder } from '../world/GeometryBuilder.js';
-import { buildPrimary, buildMagazine } from '../weapons/WeaponGeometry.js';
+import { buildPrimary, buildAction, buildMagazine } from '../weapons/WeaponGeometry.js';
 
 // Photograph the playable meshes once in a small studio rig. Reuse the game's
 // GL context, then release the render target before entering the match.
-export function photograph(renderer, id) {
+export function photograph(renderer, id, albedo) {
   const batch = new GeometryBuilder();
   buildPrimary(batch, id);
-  buildMagazine(batch, id);
+  buildAction(batch, batch, id);
+  if (id !== 'shotgun') buildMagazine(batch, id);
   const geo = batch.build();
   geo.center();
   geo.computeBoundingBox();
@@ -18,12 +19,14 @@ export function photograph(renderer, id) {
   camera.position.set(-2, 0.38, -0.57);
   camera.lookAt(0, 0, 0);
   const mat = new THREE.ShaderMaterial({
+    uniforms: { uAlbedo: { value: albedo } },
     vertexShader: `
       attribute vec3 aTint;
       attribute float aLayer;
-      varying vec3 N, tint, p;
+      varying vec3 N, tint, p, lookup;
       varying float steel;
       void main() {
+        lookup = vec3(uv, aLayer);
         N = normal;
         tint = aTint;
         p = position;
@@ -31,12 +34,13 @@ export function photograph(renderer, id) {
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
       }`,
     fragmentShader: `
-      varying vec3 N, tint, p;
+      uniform highp sampler2DArray uAlbedo;
+      varying vec3 N, tint, p, lookup;
       varying float steel;
       void main() {
         vec3 n = normalize(N);
         float grain = fract(sin(dot(floor(p * 2400.), vec3(12.23,43.13,91.01))) * 43758.5);
-        vec3 base = pow(tint, vec3(1.18)) * mix(.29, .14, steel);
+        vec3 base = lookup.z >= 23. ? texture(uAlbedo, lookup).rgb * tint : pow(tint, vec3(1.18)) * mix(.29, .14, steel);
         vec3 light = vec3(.27, .31, .39) + max(0., dot(n, normalize(vec3(-.35,1.,.3)))) * vec3(1.65,1.5,1.3);
         float edge = pow(max(dot(n, normalize(vec3(.2,1.,-.15))),0.), 8.);
         float stripe = .5 + .5 * sin(p.z * 25. + p.y * 11.);

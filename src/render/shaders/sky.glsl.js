@@ -218,9 +218,26 @@ void main(){
 }
 `;
 
+// A clear sky depends only on view direction and the current sun. Cache the
+// optical depth integration separately from the sharp disk and moving clouds.
+export const ATMOSPHERE_FRAG = /* glsl */`
+${GLSL_ATMOSPHERE}
+in vec2 vUv;
+out vec4 outColor;
+
+void main(){
+  float phi = (vUv.x - .5) * 6.2831853;
+  float elevation = vUv.y * 1.5707963;
+  vec3 dir = vec3(sin(phi) * cos(elevation), sin(elevation), cos(phi) * cos(elevation));
+  outColor = vec4(atmosphere(dir, uSunDirection), 1.);
+}
+`;
+
 export const SKY_FRAG = /* glsl */`
 ${GLSL_NOISE}
-${GLSL_ATMOSPHERE}
+uniform sampler2D uAtmosphere;
+uniform vec3 uSunDirection;
+uniform float uSunIntensity;
 
 uniform mat4 uInvViewProjection;
 uniform mat4 uPrevViewProjection;
@@ -242,7 +259,9 @@ void main(){
 
   // Keep the horizon bright without integrating the atmosphere through
   // the planet for pixels below the skyline.
-  vec3 sky = atmosphere(normalize(vec3(dir.x, max(0.025,dir.y), dir.z)), uSunDirection);
+  float azimuth = atan(dir.x, dir.z + 1e-7);
+  float elevation = atan(max(.025, dir.y), length(dir.xz));
+  vec3 sky = texture(uAtmosphere, vec2(.5 + azimuth / 6.2831853, elevation / 1.5707963)).rgb;
   float daylight = smoothstep(0.16, 0.74, uSunDirection.y);
   sky *= mix(vec3(1.0), vec3(0.42,0.74,1.12), daylight * smoothstep(.015,.46,dir.y));
 
