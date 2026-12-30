@@ -1,7 +1,8 @@
+import { MAG_IN, MAG_OUT } from './Arsenal.js';
 import * as THREE from 'three';
 import { GeometryBuilder } from '../world/GeometryBuilder.js';
 import {
-  buildCarbine, buildHands, buildBoltCarrier, buildChargingHandle, buildMagazine,
+  buildPrimary, MUZZLE_Z, buildHands, buildBoltCarrier, buildChargingHandle, buildMagazine,
   buildGrenadeHand, WEAPON_ANCHORS
 } from './WeaponGeometry.js';
 import { Spring, Spring3, damp } from '../core/Spring.js';
@@ -34,13 +35,13 @@ const SIGHT_UP = WEAPON_ANCHORS.sightAxisOffsetY * VM_SCALE;
  * pose but the deepest sprint carry.
  */
 const POSE = {
-  hip:    { p: [0.104, -0.118, -0.520], r: [0.020, -0.058, 0.032] },
+  hip:    { p: [0.118, -0.125, -0.484], r: [0.015, 0.055, -0.075] },
   // ADS drops the bore by exactly the sight height, which puts the red dot on
   // the camera axis without a magic number.
   ads:    { p: [0.000, -SIGHT_UP, -0.400], r: [0.000, 0.000, 0.000] },
   sprint: { p: [0.146, -0.186, -0.430], r: [0.320, -0.520, 0.460] },
   low:    { p: [0.126, -0.226, -0.470], r: [0.620, -0.180, 0.130] },
-  crouch: { p: [0.098, -0.106, -0.530], r: [0.010, -0.050, 0.028] },
+  crouch: { p: [0.11, -0.116, -0.495], r: [0.010, 0.05, -0.065] },
   // Rifle dropped to the hip while the other hand has a grenade in it.
   stow:   { p: [0.150, -0.330, -0.430], r: [0.880, -0.300, 0.220] }
 };
@@ -73,13 +74,14 @@ export class ViewModel {
     const vmMaterial = (name) =>
       materialFactory.createViewmodel(name, prevViewProjection, { detailStrength: 1.6 });
 
-    // ---- static body (receiver, furniture, optic shell, hands, sleeves)
-    this.bodyMaterial = vmMaterial('vm-body');
-    const body = new GeometryBuilder(null, 'vm-body');
-    buildCarbine(body, { wear: 0.55 });
-    buildHands(body);
-    this.bodyMesh = new THREE.Mesh(body.build(), this.bodyMaterial);
-    this.bodyMesh.frustumCulled = false;
+    const part = name => {
+      const mesh = new THREE.Mesh(new THREE.BufferGeometry(), vmMaterial(name));
+      mesh.frustumCulled = false;
+      return mesh;
+    };
+    this.bodyMesh = part('vm-body');
+    this.supportHand = part('vm-hand');
+    this.magazine = part('vm-mag');
 
     // ---- moving parts
     const chGeo = new GeometryBuilder(null, 'vm-ch');
@@ -94,12 +96,6 @@ export class ViewModel {
     this.bolt.position.copy(WEAPON_ANCHORS.boltCarrier);
     this.bolt.frustumCulled = false;
 
-    const magGeo = new GeometryBuilder(null, 'vm-mag');
-    buildMagazine(magGeo);
-    this.spareMag = new THREE.Mesh(magGeo.build(), vmMaterial('vm-mag'));
-    this.spareMag.visible = false;
-    this.spareMag.frustumCulled = false;
-
     // ---- grenade in the off hand, its own group so it can swing independently
     const grenGeo = new GeometryBuilder(null, 'vm-grenade');
     buildGrenadeHand(grenGeo);
@@ -110,16 +106,17 @@ export class ViewModel {
     this.grenadeArm.add(this.grenadeMesh);
     this.root.add(this.grenadeArm);
 
-    this._velocityMeshes = [this.bodyMesh, this.chargingHandle, this.bolt, this.spareMag, this.grenadeMesh];
+    this._velocityMeshes = [this.bodyMesh, this.chargingHandle, this.bolt, this.supportHand, this.magazine, this.grenadeMesh];
     this._prevWorld = this._velocityMeshes.map(() => new THREE.Matrix4());
     this._historyValid = false;
 
     this.weapon = new THREE.Group();
-    this.weapon.add(this.bodyMesh, this.chargingHandle, this.bolt, this.spareMag);
+    this.weapon.add(this.bodyMesh, this.chargingHandle, this.bolt, this.supportHand, this.magazine);
     this.weapon.scale.setScalar(VM_SCALE);
     this.root.add(this.weapon);
 
     this._buildOptic();
+    this.equip('carbine');
 
     // ---- animation state
     this.posSpring = new Spring3(30, 0.90);
@@ -129,7 +126,7 @@ export class ViewModel {
     this.recoilRot = new Spring3(30, 0.48);
     this.boltSpring = new Spring(0, 90, 0.9);
     this.chSpring = new Spring(0, 55, 0.85);
-    this.magDrop = new Spring3(24, 0.8);
+
     this.adsBlend = 0;
     this.lowerBlend = 0;
     this.sprintBlend = 0;
@@ -149,6 +146,24 @@ export class ViewModel {
     this.rotSpring.set(POSE.hip.r[0], POSE.hip.r[1], POSE.hip.r[2]);
   }
 
+  equip(id) {
+    if (id === this.primary) return;
+    this.primary = id;
+    const body = new GeometryBuilder(null, 'vm-body');
+    buildPrimary(body, id);
+    const hand = new GeometryBuilder(null, 'vm-hand');
+    const mag = new GeometryBuilder(null, 'vm-mag');
+    buildHands(body, id, hand);
+    buildMagazine(mag, id);
+    for (const [mesh, builder] of [[this.bodyMesh, body], [this.supportHand, hand], [this.magazine, mag]]) {
+      mesh.geometry.dispose();
+      mesh.geometry = builder.build();
+    }
+    this.chargingHandle.visible = this.bolt.visible = id === 'carbine';
+    this.opticGroup.visible = id !== 'sniper';
+    this._historyValid = false;
+  }
+
   _buildOptic() {
     // The reticle plane sits inside the optic housing. It is not a sprite: the
     // shader solves for the angle between the eye ray and the sight axis, so
@@ -156,7 +171,7 @@ export class ViewModel {
     const win = WEAPON_ANCHORS.sightWindow;
     // Sized to clear the inside of the housing tube; any larger and the lens
     // pokes through the side walls.
-    const geo = new THREE.PlaneGeometry(0.0265, 0.0265);
+    const geo = new THREE.PlaneGeometry(0.032, 0.032);
 
     this.reticleMaterial = new THREE.RawShaderMaterial({
       glslVersion: THREE.GLSL3,
@@ -279,6 +294,23 @@ export class ViewModel {
     this.grenadeArm.quaternion.setFromEuler(_euler);
   }
 
+  _poseMagazine(t) {
+    const { smoothstep } = THREE.MathUtils;
+    const pistol = this.primary === 'pistol';
+    // At release the spent mag becomes a world prop. Bring the replacement
+    // up from below frame and seat it on the same tick as the audio cue.
+    const drop = t < MAG_OUT ? 0.045 * smoothstep(t, 0.18, MAG_OUT)
+      : 0.25 * (1 - smoothstep(t, 0.40, MAG_IN));
+    this.magazine.visible = t < MAG_OUT || t >= 0.40;
+    this.magazine.position.set(-drop * 0.18, -drop, pistol ? 0.29 * drop : 0);
+    const reach = smoothstep(t, 0.08, 0.22) * (1 - smoothstep(t, MAG_IN, 0.85));
+    const travel = pistol ? 0.065 : this.primary === 'smg' ? 0.117 : this.primary === 'carbine' ? 0.21 : 0.175;
+    const lower = 0.25 * smoothstep(t, 0.22, 0.36) * (1 - smoothstep(t, 0.40, MAG_IN));
+    this.supportHand.position.set(-0.02 * reach - lower * 0.18,
+      -0.08 * reach - lower, travel * reach + (pistol ? 0.29 * lower : 0));
+    this.supportHand.visible = !this.grenadeMesh.visible;
+  }
+
   update(dt, ctx) {
     this.time += dt;
     const {
@@ -323,7 +355,9 @@ export class ViewModel {
 
     // scripted actions displace the target pose rather than replacing it
     if (this.action) {
-      this.actionTime += dt;
+      this.actionTime = this.action.name === 'reload'
+        ? weapon.reloadProgress * this.action.duration
+        : this.actionTime + dt;
       const t = Math.min(1, this.actionTime / this.action.duration);
       this.action.steps(t, _p, _r, this);
       if (this.actionTime >= this.action.duration) {
@@ -416,13 +450,7 @@ export class ViewModel {
     this.bolt.position.z = WEAPON_ANCHORS.boltCarrier.z + this.boltSpring.value * 0.052;
     this.chargingHandle.position.z = WEAPON_ANCHORS.chargingHandle.z + this.chSpring.value * 0.070;
 
-    this.magDrop.update(dt);
-    if (this.magVisible) {
-      this.spareMag.visible = true;
-      this.spareMag.position.copy(this.magDrop.value);
-    } else {
-      this.spareMag.visible = false;
-    }
+    this._poseMagazine(weapon.reloadProgress);
 
     // ------------------------------------------------------------- anchors
     this.root.matrix.copy(camera.matrixWorld);
@@ -443,7 +471,7 @@ export class ViewModel {
     }
     this._historyValid = true;
 
-    this.muzzleWorld.copy(WEAPON_ANCHORS.muzzle).applyMatrix4(this.weapon.matrixWorld);
+    this.muzzleWorld.set(0, 0, MUZZLE_Z[this.primary]).applyMatrix4(this.weapon.matrixWorld);
     this.ejectWorld.copy(WEAPON_ANCHORS.ejectionPort).applyMatrix4(this.weapon.matrixWorld);
     _v.set(1, 0.45, 0.12).normalize();
     this.ejectDirWorld.copy(_v).transformDirection(this.weapon.matrixWorld);
@@ -469,7 +497,9 @@ export class ViewModel {
     this.bodyMesh.geometry.dispose();
     this.chargingHandle.geometry.dispose();
     this.bolt.geometry.dispose();
-    this.spareMag.geometry.dispose();
+    this.magazine.geometry.dispose();
+    this.supportHand.geometry.dispose();
+    this.grenadeMesh.geometry.dispose();
     this.glass.geometry.dispose();
     this.reticleMaterial.dispose();
     this.glassMaterial.dispose();

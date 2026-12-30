@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { deployMarksman, updateMarksman } from './Marksman.js';
 import { Agent, AI_STATE } from './Agent.js';
 import { Character } from '../game/Character.js';
 
@@ -29,12 +30,14 @@ export class Director {
     this.characters = [];
     this.teams = { A: [], B: [] };
     this.player = null;
+    this.towers = false;
     this._senseCursor = 0;
     this._respawnQueue = [];
     this.respawnDelay = 5.5;
     this.spawnPoints = { A: [], B: [] };
 
     this.onAgentKilled = null;
+    this.onAgentFire = null;
   }
 
   setSpawnPoints(teamA, teamB) {
@@ -51,7 +54,7 @@ export class Director {
     const id = this.agents.length + 1;
     const rng = this.rng.fork(id * 977);
     const character = new Character({
-      id, team, variant: id % 3,
+      id, team, variant: this.towers ? 3 : id % 3,
       factory: this.factory,
       bvh: this.bvh,
       rng,
@@ -79,9 +82,11 @@ export class Director {
     };
 
     agent.onFire = (origin, dir, self) => {
+      this.onAgentFire?.(self.character.id, origin);
+      const spec = this.towers ? MARKSMAN_ROUND : AI_ROUND;
       this.combat?.fireBullet({
-        origin, direction: dir, owner: self.character, damage: AI_ROUND.damage,
-        muzzle: origin, firstPerson: false, spec: AI_ROUND
+        origin, direction: dir, owner: self.character, damage: spec.damage,
+        muzzle: origin, firstPerson: false, spec
       });
       this.combat?.spawnMuzzleFlash(origin, dir, false);
       this.combat?.ejectCasing(origin, dir, self.controller.velocity);
@@ -119,6 +124,7 @@ export class Director {
    * at all do the old points get used, and then only where they are walkable.
    */
   respawn(agent, initial = false) {
+    if (this.towers) return deployMarksman(agent, initial);
     const team = agent.character.team;
     const enemies = this._enemiesOf(team);
 
@@ -203,6 +209,11 @@ export class Director {
       }
     }
 
+    if (this.towers) {
+      for (const agent of this.agents) updateMarksman(agent, this.player, dt);
+      return;
+    }
+
     // ------------------------------------------------------- separation
     for (let i = 0; i < this.agents.length; i++) {
       const a = this.agents[i];
@@ -245,6 +256,7 @@ export class Director {
   }
 
   dispose() {
+    this._respawnQueue.length = 0;
     for (const c of this.characters) {
       this.scene.remove(c.mesh);
       this.combat?.unregisterCharacter(c);
@@ -270,6 +282,7 @@ const AI_ROUND = {
   maxRange: 220
 };
 
+const MARKSMAN_ROUND = { ...AI_ROUND, damage: 63, headMultiplier: 1.7, falloffStart: 100, falloffEnd: 220 };
 export { AI_ROUND };
 const _spawn = new THREE.Vector3();
 const EMPTY = [];

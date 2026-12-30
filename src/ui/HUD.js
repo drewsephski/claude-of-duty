@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import { Radar } from './Radar.js';
+import { Settings } from '../core/Settings.js';
+import { keyLabel } from './KeyLabel.js';
 
 /**
  * The in-match interface.
@@ -11,7 +14,7 @@ import * as THREE from 'three';
 const KILL_FEED_LIFE = 5.2;
 
 export class HUD {
-  constructor(root) {
+  constructor(root, nav) {
     this.root = root;
     this.el = document.createElement('div');
     this.el.id = 'hud';
@@ -20,9 +23,17 @@ export class HUD {
     root.appendChild(this.el);
 
     const q = (sel) => this.el.querySelector(sel);
+    this.radar = new Radar(q('#radar'), nav);
     this.dom = {
+      streak: q('#streak'),
+      grenadeKey: q('#grenades .key'),
+      ammoFill: q('#mag-fill'),
+      bearing: q('#bearing'),
+      scope: q('#scope'),
+      glints: Array.from(this.el.querySelectorAll('.scope-glint')).filter(el => el instanceof HTMLElement),
+      weapon: q('#weapon-name'),
       crosshair: q('#crosshair'),
-      ticks: Array.from(this.el.querySelectorAll('#crosshair .tick')),
+      ticks: Array.from(this.el.querySelectorAll('#crosshair .tick')).filter(el => el instanceof HTMLElement),
       hitmarker: q('#hitmarker'),
       rounds: q('#ammo .rounds'),
       reserve: q('#ammo .reserve'),
@@ -116,7 +127,7 @@ export class HUD {
     if (this.damageNumbers.length > 14) return;
     const el = document.createElement('div');
     el.className = `dmg-num${headshot ? ' head' : ''}`;
-    el.textContent = Math.round(amount);
+    el.textContent = String(Math.round(amount));
     el.style.left = `${screenX}px`;
     el.style.top = `${screenY}px`;
     this.el.appendChild(el);
@@ -126,11 +137,32 @@ export class HUD {
 
   // ------------------------------------------------------------- vitals
 
-  updateAmmo(rounds, reserve, mode, reloading) {
+  setScope(scoped) {
+    if (this.dom.scope.hidden === scoped) this.dom.scope.hidden = !scoped;
+  }
+
+  updateGlints(agents, camera) {
+    agents.forEach((agent, i) => {
+      const el = this.dom.glints[i];
+      el.hidden = !agent.glint || !agent.alive;
+      if (el.hidden) return;
+      agent.character.getEyePosition(_glint).project(camera);
+      el.hidden = _glint.z >= 1;
+      el.style.left = (50 + _glint.x * 50) + '%';
+      el.style.top = (50 - _glint.y * 50) + '%';
+    });
+  }
+
+  updateAmmo({ ammo: rounds, reserve, mode, reloading, reloadProgress, name, magSize }, armed) {
+    if (this._cache.name !== name) {
+      this._cache.name = name;
+      this.dom.weapon.textContent = name;
+      this._cache.rounds = -1;
+    }
     if (rounds !== this._cache.rounds) {
       this._cache.rounds = rounds;
       this.dom.rounds.textContent = String(rounds).padStart(2, '0');
-      this.dom.rounds.classList.toggle('low', rounds <= 7);
+      this.dom.rounds.classList.toggle('low', rounds <= Math.ceil(magSize * 0.22));
     }
     if (reserve !== this._cache.reserve) {
       this._cache.reserve = reserve;
@@ -140,11 +172,23 @@ export class HUD {
       this._cache.mode = mode;
       this.dom.mode.textContent = mode;
     }
-    const hint = rounds === 0 && !reloading;
+    const binds = Settings.data.keybinds;
+    if (this._cache.grenadeKey !== binds.grenade) {
+      this._cache.grenadeKey = binds.grenade;
+      this.dom.grenadeKey.textContent = '[' + keyLabel(binds.grenade) + ']';
+    }
+    const fill = reloading ? reloadProgress : rounds / magSize;
+    if (fill !== this._cache.fill) {
+      this._cache.fill = fill;
+      this.dom.ammoFill.style.transform = 'scaleX(' + fill + ')';
+    }
+    const hint = !armed ? '' : reloading ? 'Reloading' : rounds ? ''
+      : reserve ? 'Reload  [' + keyLabel(binds.reload) + ']' : 'Out of ammo';
     if (hint !== this._cache.reload) {
       this._cache.reload = hint;
-      this.dom.reloadHint.classList.toggle('show', hint);
-      this.dom.reloadHint.textContent = 'RELOAD  [R]';
+      this.dom.reloadHint.classList.toggle('show', !!hint);
+      this.dom.reloadHint.textContent = hint;
+      this.dom.ammoFill.classList.toggle('reloading', reloading);
     }
   }
 
@@ -201,7 +245,11 @@ export class HUD {
     }
   }
 
-  updateScore(a, b, secondsLeft, target) {
+  updateScore(a, b, secondsLeft, target, streak) {
+    if (streak !== this._cache.streak) {
+      this._cache.streak = streak;
+      this.dom.streak.textContent = streak ? streak + ' streak' : '';
+    }
     if (a !== this._cache.scoreA) { this._cache.scoreA = a; this.dom.scoreA.textContent = a; }
     if (b !== this._cache.scoreB) { this._cache.scoreB = b; this.dom.scoreB.textContent = b; }
     const m = Math.max(0, Math.floor(secondsLeft / 60));
@@ -220,9 +268,9 @@ export class HUD {
     const el = document.createElement('div');
     el.className = `kill-entry${headshot ? ' headshot' : ''}`;
     el.innerHTML = `
-      <span class="name ${killerTeam}${involvesPlayer === 'killer' ? ' self' : ''}">${killer}</span>
+      <span class="name ${killerTeam.toLowerCase()}${involvesPlayer === 'killer' ? ' self' : ''}">${killer}</span>
       <span class="glyph">${headshot ? '&#9678;' : '&#9656;'}</span>
-      <span class="name ${victimTeam}${involvesPlayer === 'victim' ? ' self' : ''}">${victim}</span>`;
+      <span class="name ${victimTeam.toLowerCase()}${involvesPlayer === 'victim' ? ' self' : ''}">${victim}</span>`;
     this.dom.killfeed.appendChild(el);
     this.killEntries.push({ el, life: KILL_FEED_LIFE });
     while (this.killEntries.length > 6) {
@@ -240,12 +288,12 @@ export class HUD {
   }
 
   /** Directional damage arrow, angle relative to the player's facing. */
-  showDamageDirection(relativeAngle) {
+  showDamageDirection(bearing, yaw) {
     const el = document.createElement('div');
     el.className = 'dmg-arrow';
-    el.style.transform = `rotate(${relativeAngle}rad)`;
+    el.style.transform = `rotate(${bearing + yaw}rad)`;
     this.dom.damageDirs.appendChild(el);
-    this.damageArrows.push({ el, life: 1.5 });
+    this.damageArrows.push({ el, bearing, life: 1.5 });
   }
 
   flashDamage(intensity) {
@@ -270,7 +318,7 @@ export class HUD {
 
   updateRespawn(seconds, canSkip = false) {
     const text = canSkip
-      ? 'REDEPLOY  [SPACE]'
+      ? 'REDEPLOY  [' + keyLabel(Settings.data.keybinds.jump) + ']'
       : `RESPAWN IN ${Math.max(0, seconds).toFixed(1)}`;
     if (text === this._cache.respawn) return;
     this._cache.respawn = text;
@@ -303,7 +351,13 @@ export class HUD {
     let deg = (-yaw * 180 / Math.PI) % 360;
     if (deg < 0) deg += 360;
     if (Math.abs(deg - this._compassYaw) < 0.15) return;
+    for (const a of this.damageArrows) a.el.style.transform = `rotate(${a.bearing + yaw}rad)`;
     this._compassYaw = deg;
+    const bearing = Math.round(deg) % 360;
+    if (bearing !== this._cache.bearing) {
+      this._cache.bearing = bearing;
+      this.dom.bearing.textContent = String(bearing).padStart(3, '0') + '°';
+    }
     this.dom.compassStrip.style.transform = `translateX(${160 - deg * COMPASS_PX_PER_DEG}px)`;
   }
 
@@ -338,6 +392,11 @@ export class HUD {
   }
 
   clear() {
+    this.radar.reset();
+    this.dom.announce.classList.remove('show');
+    this.dom.hitmarker.classList.remove('show');
+    this.setScope(false);
+    for (const el of this.dom.glints) el.hidden = true;
     for (const e of this.killEntries) e.el.remove();
     this.killEntries.length = 0;
     for (const a of this.damageArrows) a.el.remove();
@@ -353,7 +412,17 @@ export class HUD {
 
 const COMPASS_PX_PER_DEG = 320 / 90;   // 90° of arc across the strip width
 
+const _glint = new THREE.Vector3();
 const TEMPLATE = /* html */`
+<i class="scope-glint" hidden></i><i class="scope-glint" hidden></i><i class="scope-glint" hidden></i>
+<div id="scope" hidden>
+  <svg viewBox="-100 -100 200 200" fill="none" stroke="#121211" stroke-width=".32">
+    <path d="M-100 0H-2 M2 0H100 M0 -100V-2 M0 2V100"/>
+    <path d="M-100 0H-34 M34 0H100 M0 34V100" stroke-width="1.6"/>
+    <path d="M-24 -2v4 M-16 -2v4 M-8 -2v4 M8 -2v4 M16 -2v4 M24 -2v4 M-3 8h6 M-5 16h10 M-7 24h14 M-9 32h18"/>
+    <circle r=".61" fill="#ff5528" stroke="none"/>
+  </svg>
+</div>
 <div id="screen-fx">
   <div id="damage-vignette"></div>
   <div id="critical-pulse"></div>
@@ -373,12 +442,13 @@ const TEMPLATE = /* html */`
 
 <div id="hitmarker"><span></span><span></span><span></span><span></span></div>
 
-<div id="compass"><div class="strip"></div></div>
+<div id="radar"><canvas width="360" height="360" aria-label="Nearby terrain and recent gunfire"></canvas><span></span></div>
+<div id="compass"><div class="strip"></div><strong id="bearing"></strong></div>
 
 <div id="score-strip">
   <div>
     <div class="tally" id="score-a">0</div>
-    <div class="tally-label">Eliminated</div>
+    <div class="tally-label">Kills</div>
   </div>
   <div class="divider"></div>
   <div>
@@ -398,7 +468,7 @@ const TEMPLATE = /* html */`
 
 <div id="vitals">
   <div class="value">100</div>
-  <div class="label">Vitals</div>
+  <div class="label">Health <span id="streak"></span></div>
   <div id="health-bar"><div class="fill"></div></div>
 </div>
 
@@ -412,7 +482,8 @@ const TEMPLATE = /* html */`
 <div id="ammo">
   <div class="rounds">30</div>
   <div class="reserve">/ 210</div>
-  <div class="weapon">MK18 CARBINE <span class="mode">AUTO</span></div>
+  <div id="mag-bar"><div id="mag-fill"></div></div>
+  <div class="weapon"><span id="weapon-name"></span> <span class="mode">AUTO</span></div>
   <div id="grenades"><span class="pips"></span><span class="key">[B]</span></div>
 </div>
 

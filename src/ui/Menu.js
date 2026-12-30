@@ -1,3 +1,5 @@
+import { keyLabel } from './KeyLabel.js';
+import { Loadout, DIFFICULTIES, TIMES } from './Loadout.js';
 import { Settings, QUALITY_LEVELS } from '../core/Settings.js';
 
 /**
@@ -7,24 +9,6 @@ import { Settings, QUALITY_LEVELS } from '../core/Settings.js';
  * whether a match is running. Every control writes straight through to the
  * settings store, which persists and notifies the renderer.
  */
-
-const KEY_LABELS = {
-  ControlLeft: 'L CTRL', ControlRight: 'R CTRL',
-  ShiftLeft: 'L SHIFT', ShiftRight: 'R SHIFT',
-  AltLeft: 'L ALT', AltRight: 'R ALT',
-  Space: 'SPACE', Escape: 'ESC', Tab: 'TAB',
-  Mouse0: 'LMB', Mouse1: 'MMB', Mouse2: 'RMB', Mouse3: 'M4', Mouse4: 'M5',
-  WheelUp: 'WHEEL &uarr;', WheelDown: 'WHEEL &darr;'
-};
-
-function keyLabel(code) {
-  if (!code) return '—';
-  if (KEY_LABELS[code]) return KEY_LABELS[code];
-  if (code.startsWith('Key')) return code.slice(3);
-  if (code.startsWith('Digit')) return code.slice(5);
-  if (code.startsWith('Arrow')) return code.slice(5).toUpperCase();
-  return code.toUpperCase();
-}
 
 const BIND_ORDER = [
   ['fire', 'Fire'], ['aim', 'Aim down sights'],
@@ -38,7 +22,7 @@ const BIND_ORDER = [
 ];
 
 export class Menu {
-  constructor(root, { audio } = {}) {
+  constructor(root, { audio, renderer }) {
     this.root = root;
     this.audio = audio;
     this.el = document.createElement('div');
@@ -61,21 +45,26 @@ export class Menu {
     this.onQuitToMenu = null;
     this.onSettingChanged = null;
 
-    this.mode = 'start';        // 'start' | 'pause'
-    this.settingsOpen = false;
     this._listening = null;
 
     this._wire();
-    this._buildSettings();
+    const deployment = document.createElement('div');
+    deployment.className = 'loadout';
+    this.el.prepend(deployment);
+    this.loadout = new Loadout(deployment, {
+      renderer, audio,
+      deploy: () => {
+        this.audio?.playUI('click');
+        this.onStart?.();
+      },
+      settings: (view) => this.toggleSettings(true, view),
+      changeMatch: (key, value) => this._set(key, value)
+    });
   }
 
   _wire() {
     const q = (s) => this.el.querySelector(s);
     this.dom = {
-      inner: q('.menu-inner'),
-      list: q('.menu-list'),
-      title: q('.title-block h1'),
-      eyebrow: q('.title-block .eyebrow'),
       sub: q('.title-block .sub'),
       panel: q('.panel'),
       panelBody: q('.panel .body'),
@@ -89,24 +78,25 @@ export class Menu {
       b.addEventListener('mouseenter', () => this.audio?.playUI('hover'));
     }
 
-    // Which build is on screen, and whether the mouse settings are the safe
-    // ones. Both questions come up every time the cursor misbehaves, and both
-    // are unanswerable from a running tab without this.
-    const stamp = this.el.querySelector('.build-stamp');
-    if (stamp) {
-      const build = typeof __BUILD_STAMP__ === 'string' ? __BUILD_STAMP__ : 'dev';
-      stamp.textContent = `build ${build} · mouse: pointer lock only`
-        + (Settings.data.rawInput === true ? ', raw input ON' : '');
-    }
-
     this.dom.btnPrimary.addEventListener('click', () => {
       this.audio?.playUI('click');
-      if (this.mode === 'start') this.onStart?.();
-      else this.onResume?.();
+      this.onResume?.();
     });
     this.dom.btnSettings.addEventListener('click', () => {
       this.audio?.playUI('click');
       this.toggleSettings();
+    });
+    q('#mi-controls').addEventListener('click', () => {
+      this.audio?.playUI('click');
+      this.toggleSettings(true, 'controls');
+    });
+    for (const button of this.dom.panel.querySelectorAll('[data-view]')) {
+      button.addEventListener('click', () => this.toggleSettings(true, button.dataset.view));
+    }
+    q('.panel .close').addEventListener('click', () => this.toggleSettings(false));
+    this.dom.panel.addEventListener('cancel', (e) => {
+      e.preventDefault();
+      this.toggleSettings(false);
     });
     this.dom.btnRestart.addEventListener('click', () => {
       this.audio?.playUI('click');
@@ -121,11 +111,16 @@ export class Menu {
     window.addEventListener('keydown', (e) => {
       if (!this._listening) return;
       e.preventDefault();
+      e.stopPropagation();
       if (e.code !== 'Escape') this._applyBind(this._listening, e.code);
       this._stopListening();
     }, true);
     window.addEventListener('mousedown', (e) => {
       if (!this._listening) return;
+      if (e.target instanceof Element && e.target.closest('.panel-header, .bind-key')) {
+        this._stopListening();
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       this._applyBind(this._listening, `Mouse${e.button}`);
@@ -137,17 +132,17 @@ export class Menu {
     const binds = { ...Settings.data.keybinds, [action]: code };
     Settings.set('keybinds', binds);
     const el = this.el.querySelector(`.bind-key[data-action="${action}"]`);
-    if (el) el.innerHTML = keyLabel(code);
+    if (el) el.textContent = keyLabel(code);
     // Ctrl is the browser's, not ours. Ctrl+W closes the tab, Ctrl+T opens
     // one, Ctrl+D bookmarks — and none of those keydowns ever reach the page,
     // so no amount of preventDefault stops them. The player can still choose
     // it; they just get told what it costs.
     const ctrl = code === 'ControlLeft' || code === 'ControlRight';
-    if (el && ctrl && Settings.data.captureShortcuts !== true) {
+    if (el instanceof HTMLButtonElement && ctrl && Settings.data.captureShortcuts !== true) {
       el.classList.add('bind-risky');
       el.title = 'The browser keeps Ctrl shortcuts. Held with W this closes the tab, '
         + 'and a page cannot prevent it. Turn on "Hold browser shortcuts" to take them.';
-    } else if (el) {
+    } else if (el instanceof HTMLButtonElement) {
       el.classList.remove('bind-risky');
       el.title = '';
     }
@@ -156,13 +151,24 @@ export class Menu {
 
   _stopListening() {
     const el = this.el.querySelector('.bind-key.listening');
-    el?.classList.remove('listening');
+    if (el) {
+      el.classList.remove('listening');
+      el.textContent = keyLabel(Settings.data.keybinds[this._listening]);
+    }
     this._listening = null;
   }
 
   // ------------------------------------------------------------- settings
 
+  _updateStamp() {
+    const build = typeof __BUILD_STAMP__ === 'string' ? __BUILD_STAMP__ : 'dev';
+    const mouse = Settings.data.controls === 'keyboard' ? 'keyboard only'
+      : Settings.data.rawInput ? 'pointer lock · raw input on' : 'pointer lock';
+    this.dom.panel.querySelector('.build-stamp').textContent = `Build ${build} · ${mouse}`;
+  }
+
   _buildSettings() {
+    this._updateStamp();
     const body = this.dom.panelBody;
     body.innerHTML = '';
 
@@ -170,22 +176,17 @@ export class Menu {
       this._slider('Quality', 1, 10, 1, Settings.qualityLevel,
         (v) => this._set('quality', v),
         (v) => `${v}${v === 4 ? ' (ultra)' : ''}${v >= 5 ? ` · ${QUALITY_LEVELS[v - 1].renderScale}x` : ''}`,
-        '4 is the old ultra. 5 and up render above your display resolution and '
-        + 'downsample, which is the biggest single lever on how sharp a frame '
-        + 'looks — and the most expensive: 8 is 2.6x the pixels of native, 10 '
-        + 'is 4x. From 6 the material textures bake at double density and '
-        + 'anisotropic filtering doubles; those are set when the page loads, so '
-        + 'reload after crossing 6. Watch the frame counter and come back down '
-        + 'if it drops — nothing above 6 is free.'),
+        'Higher levels sharpen the image but reduce frame rate. Reload when switching between levels 1–5 and 6–10.'),
       this._slider('Field of view', 70, 110, 1, Settings.data.fov,
         (v) => this._set('fov', v), (v) => `${v}°`),
       this._slider('Viewmodel FOV', 50, 80, 1, Settings.data.viewmodelFov,
         (v) => this._set('viewmodelFov', v), (v) => `${v}°`),
       this._toggle('Dynamic resolution', Settings.data.dynamicResolution,
         (v) => this._set('dynamicResolution', v),
-        'Trades resolution to hold the frame rate. Each change costs one '
-        + 'aliased frame, so turn it off if you would rather have a stable '
-        + 'image than a stable frame time.'),
+        'Lowers resolution when needed to keep motion smooth.'),
+      this._toggle('Show radar', Settings.data.showRadar,
+        (v) => this._set('showRadar', v),
+        'See recent gunfire. Three kills in one life reveal enemy positions for 12 seconds.'),
       this._toggle('Show performance', Settings.data.showFps,
         (v) => this._set('showFps', v))
     ]));
@@ -232,21 +233,27 @@ export class Menu {
     ]));
 
     body.appendChild(this._group('Match', [
-      this._segment('AI difficulty', ['recruit', 'regular', 'veteran', 'elite'],
+      this._segment('AI difficulty', DIFFICULTIES,
         Settings.data.difficulty, (v) => this._set('difficulty', v),
-        'Sets how fast they react and how straight they shoot, and how hard '
-        + 'they work the map: veterans and elites flank, use cover and stay '
-        + 'suppressed. Applies from the next deploy.'),
-      this._segment('Time of day', ['dawn', 'morning', 'day', 'sunset', 'night'],
+        'Changes reaction speed and accuracy on the next deploy.'),
+      this._segment('Time of day', TIMES,
         Settings.data.timeOfDay ?? 'day', (v) => this._set('timeOfDay', v),
-        'Changes the light, not just the sky. Takes effect immediately.')
+        'Changes lighting immediately.')
     ]));
 
     const binds = document.createElement('div');
-    binds.className = 'group';
+    binds.className = 'group bindings';
+    const help = document.createElement('p');
+    help.className = 'controls-help';
+    const laptop = Settings.data.controls !== 'mouse'
+      ? 'Use arrows to look, X to fire and Z to toggle aim. Custom bindings override these shortcuts. '
+      : '';
+    help.textContent = laptop + 'Select a binding, then press a key or mouse button. Esc cancels. '
+      + 'Slide while sprinting. With a grenade equipped, hold fire for range and release to throw.';
+    binds.appendChild(help);
     const bt = document.createElement('div');
     bt.className = 'group-title';
-    bt.textContent = 'Controls';
+    bt.textContent = 'Key bindings';
     binds.appendChild(bt);
     for (const [action, label] of BIND_ORDER) {
       const row = document.createElement('div');
@@ -256,7 +263,8 @@ export class Menu {
       const k = document.createElement('button');
       k.className = 'bind-key';
       k.dataset.action = action;
-      k.innerHTML = keyLabel(Settings.data.keybinds[action]);
+      k.textContent = keyLabel(Settings.data.keybinds[action]);
+      k.setAttribute('aria-label', 'Rebind ' + label);
       k.addEventListener('click', (e) => {
         e.stopPropagation();
         this._stopListening();
@@ -276,6 +284,7 @@ export class Menu {
     reset.innerHTML = '<span>Reset all settings</span>';
     reset.addEventListener('click', () => {
       Settings.reset();
+      this.loadout.refresh();
       this._buildSettings();
       this.onSettingChanged?.('*');
       this.audio?.playUI('back');
@@ -285,6 +294,7 @@ export class Menu {
 
   _set(key, value) {
     Settings.set(key, value);
+    if (key === 'rawInput') this._updateStamp();
     this.onSettingChanged?.(key, value);
     this.audio?.playUI('click');
   }
@@ -350,6 +360,7 @@ export class Menu {
     }
     const input = document.createElement('input');
     input.type = 'range';
+    input.setAttribute('aria-label', label);
     input.min = min; input.max = max; input.step = step; input.value = value;
     const readout = document.createElement('span');
     readout.className = 'readout';
@@ -371,11 +382,15 @@ export class Menu {
       h.textContent = hint;
       row.querySelector('label').appendChild(h);
     }
-    const t = document.createElement('div');
+    const t = document.createElement('button');
+    t.setAttribute('role', 'switch');
+    t.setAttribute('aria-label', label);
+    t.setAttribute('aria-checked', String(value));
     t.className = `toggle${value ? ' on' : ''}`;
     t.addEventListener('click', () => {
       const next = !t.classList.contains('on');
       t.classList.toggle('on', next);
+      t.setAttribute('aria-checked', String(next));
       onChange(next);
     });
     control.append(t);
@@ -392,13 +407,18 @@ export class Menu {
     }
     const seg = document.createElement('div');
     seg.className = 'seg';
+    seg.setAttribute('role', 'group');
+    seg.setAttribute('aria-label', label);
     for (const opt of options) {
       const b = document.createElement('button');
       b.textContent = opt;
       b.className = opt === value ? 'on' : '';
+      b.setAttribute('aria-pressed', String(opt === value));
       b.addEventListener('click', () => {
-        for (const child of seg.children) child.className = '';
-        b.className = 'on';
+        for (const child of seg.children) {
+          child.classList.toggle('on', child === b);
+          child.setAttribute('aria-pressed', String(child === b));
+        }
         onChange(opt);
       });
       seg.appendChild(b);
@@ -410,49 +430,45 @@ export class Menu {
   // --------------------------------------------------------------- states
 
   showStart() {
-    this.mode = 'start';
-    this.el.classList.add('show');
-    this.dom.eyebrow.textContent = 'Team Deathmatch — Suq Al-Rimal';
-    this.dom.title.textContent = 'CLAUDE OF DUTY';
-    this.dom.sub.innerHTML =
-      'A market district at midday. Two fireteams, one street, no respawn timer worth waiting out.<br>'
-      + 'Everything you are about to see — terrain, buildings, weapon, sky and every sound — is generated at runtime.';
-    this.dom.btnPrimary.querySelector('span').textContent = 'Deploy';
-    this.dom.btnPrimary.querySelector('.hint').textContent = 'ENTER';
-    this.dom.btnRestart.style.display = 'none';
-    this.dom.btnQuit.style.display = 'none';
+    this.el.classList.add('starting', 'show');
+    this.loadout.refresh();
     this.hideBoard();
     this.hideLockPrompt();
   }
 
   showPause() {
-    this.mode = 'pause';
+    this.el.classList.remove('starting');
     this.el.classList.add('show');
-    this.dom.eyebrow.textContent = 'Match paused';
-    this.dom.title.textContent = 'STAND BY';
-    this.dom.sub.textContent = 'The match is still running in the background. Take your time.';
-    this.dom.btnPrimary.querySelector('span').textContent = 'Resume';
-    this.dom.btnPrimary.querySelector('.hint').textContent = 'ENTER';
-    this.dom.btnRestart.style.display = '';
-    this.dom.btnQuit.style.display = '';
-    // Spelled out because the case that needs them is the one where the mouse
-    // cannot reach the buttons at all.
-    this.dom.btnQuit.querySelector('.hint').textContent = 'Q';
+    this.dom.sub.textContent = this.loadout.weapon.name + ' · ' + (this.loadout.towers ? 'Sniper towers' : 'Street battle');
   }
 
   hide() {
     this.el.classList.remove('show');
-    this.settingsOpen = false;
-    this.dom.panel.classList.remove('show');
-    this._stopListening();
+    this.toggleSettings(false);
   }
 
   get visible() { return this.el.classList.contains('show'); }
 
-  toggleSettings(force) {
-    this.settingsOpen = force !== undefined ? force : !this.settingsOpen;
-    this.dom.panel.classList.toggle('show', this.settingsOpen);
-    if (!this.settingsOpen) this._stopListening();
+  get settingsOpen() { return this.dom.panel.open; }
+
+  toggleSettings(force = !this.settingsOpen, view = 'settings') {
+    this._stopListening();
+    const { panel, panelBody } = this.dom;
+    if (!force) {
+      if (panel.open) {
+        panel.close();
+        this.loadout.refresh();
+      }
+      return;
+    }
+    if (!panel.open) this._buildSettings();
+    panel.dataset.view = view;
+    for (const button of panel.querySelectorAll('[data-view]')) {
+      button.setAttribute('aria-pressed', String(button.dataset.view === view));
+    }
+    if (!panel.open) panel.showModal();
+    panelBody.scrollTop = 0;
+    panel.querySelector('.panel-header [aria-pressed="true"]').focus();
   }
 
   showLockPrompt() { this.lockPrompt.classList.add('show'); }
@@ -460,11 +476,13 @@ export class Menu {
 
   // ---------------------------------------------------------- scoreboard
 
-  showBoard({ won, scoreA, scoreB, rows, reason }) {
+  showBoard({ result, scoreA, scoreB, rows, reason, live = false }) {
+    const outcome = result === 'Victory' ? 'win' : result === 'Defeat' ? 'loss' : '';
+    const best = rows.find(row => row.self)?.bestStreak ?? 0;
     this.board.innerHTML = `
       <div class="board">
-        <div class="result ${won ? 'win' : 'loss'}">${won ? 'Victory' : 'Defeat'}</div>
-        <div class="final">${scoreA} eliminated &nbsp;·&nbsp; ${scoreB} lost &nbsp;·&nbsp; ${reason}</div>
+        <div class="result ${outcome}">${result}</div>
+        <div class="final">${scoreA} eliminated &nbsp;·&nbsp; ${scoreB} lost &nbsp;·&nbsp; Best streak ${best} &nbsp;·&nbsp; ${reason}</div>
         <table>
           <thead>
             <tr><th>Operator</th><th>Kills</th><th>Deaths</th><th>K/D</th><th>Headshots</th><th>Accuracy</th></tr>
@@ -481,12 +499,14 @@ export class Menu {
               </tr>`).join('')}
           </tbody>
         </table>
+        ${live ? '' : `
         <div class="actions">
           <button id="board-again">Play again</button>
           <button id="board-menu">Main menu</button>
-        </div>
+        </div>`}
       </div>`;
     this.board.classList.add('show');
+    if (live) return;
     this.board.querySelector('#board-again').addEventListener('click', () => {
       this.audio?.playUI('click');
       this.onRestart?.();
@@ -504,29 +524,27 @@ export class Menu {
 function pct(v) { return `${Math.round(v * 100)}%`; }
 
 const TEMPLATE = /* html */`
-<div class="frame"></div>
 <div class="menu-inner">
   <div class="title-block">
-    <div class="eyebrow"></div>
-    <h1></h1>
+    <div class="eyebrow">Match paused</div>
+    <h2>Stand by</h2>
     <div class="sub"></div>
   </div>
   <div class="menu-list">
-    <button class="menu-item" id="mi-primary"><span>Deploy</span><span class="hint">ENTER</span></button>
+    <button class="menu-item" id="mi-primary"><span>Resume</span><span class="hint">ENTER</span></button>
+    <button class="menu-item" id="mi-controls">Controls</button>
     <button class="menu-item" id="mi-settings"><span>Settings</span><span class="hint">O</span></button>
     <button class="menu-item" id="mi-restart"><span>Restart match</span><span class="hint"></span></button>
-    <button class="menu-item" id="mi-quit"><span>Abandon match</span><span class="hint"></span></button>
+    <button class="menu-item" id="mi-quit"><span>Abandon match</span><span class="hint">Q</span></button>
   </div>
 </div>
-<div class="menu-footer">
-  <div><kbd>WASD</kbd> move &nbsp; <kbd>SHIFT</kbd> sprint &nbsp; <kbd>C</kbd> crouch, or slide out of a sprint &nbsp; <kbd>SPACE</kbd> jump</div>
-  <div><kbd>Q</kbd> <kbd>E</kbd> peek round corners &nbsp; <kbd>LMB</kbd> fire &nbsp; <kbd>RMB</kbd> aim</div>
-  <div><kbd>B</kbd> grenade, hold <kbd>LMB</kbd> for range &nbsp; <kbd>R</kbd> reload &nbsp; <kbd>V</kbd> fire mode &nbsp; <kbd>F</kbd> inspect</div>
-  <div><kbd>TAB</kbd> scoreboard &nbsp; <kbd>ESC</kbd> pause, <kbd>ENTER</kbd> resume, <kbd>Q</kbd> abandon</div>
-  <div class="build-stamp"></div>
-</div>
-<div class="panel">
-  <h2>Settings</h2>
+<dialog class="panel" aria-label="Game preferences">
+  <div class="panel-header">
+    <button data-view="settings">Settings</button>
+    <button data-view="controls">Controls</button>
+    <button class="close" aria-label="Close">×</button>
+  </div>
   <div class="body"></div>
-</div>
+  <div class="build-stamp"></div>
+</dialog>
 `;

@@ -129,6 +129,7 @@ export class CharacterController {
   /** Ground probe: short downward ray fan under the capsule. */
   _probeGround(pos, snap) {
     const r = this.radius * 0.72;
+    const probeHeight = this.radius + 0.02;
     const probeLen = snap ? 0.36 : 0.06;
     let bestT = Infinity, hitAny = false;
     _down.set(0, -1, 0);
@@ -136,10 +137,10 @@ export class CharacterController {
       const a = (i / 5) * Math.PI * 2;
       const ox = i === 4 ? 0 : Math.cos(a) * r;
       const oz = i === 4 ? 0 : Math.sin(a) * r;
-      _origin.set(pos.x + ox, pos.y + this.radius + 0.02, pos.z + oz);
-      const h = this.bvh.raycast(_origin, _down, this.radius + probeLen, _hit);
+      _origin.set(pos.x + ox, pos.y + probeHeight, pos.z + oz);
+      const h = this.bvh.raycast(_origin, _down, probeHeight + probeLen, _hit);
       if (h.hit && h.normal.y >= this.slopeLimitCos) {
-        const t = h.t - this.radius;
+        const t = h.t - probeHeight;
         if (t < bestT) {
           bestT = t;
           hitAny = true;

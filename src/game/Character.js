@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CharacterRig } from './CharacterRig.js';
-import { buildSoldier, BONE_COUNT } from './CharacterGeometry.js';
+import { buildSoldier, BONE, BONE_COUNT } from './CharacterGeometry.js';
 import { Ragdoll, RD } from '../physics/Ragdoll.js';
 import { RayHit } from '../physics/BVH.js';
 
@@ -12,19 +12,21 @@ import { RayHit } from '../physics/BVH.js';
  */
 
 const HITBOX_DEFS = [
-  { name: 'head', zone: 'head', a: RD.NECK, b: RD.HEAD, radius: 0.115, extend: 0.05 },
-  { name: 'chest', zone: 'body', a: RD.CHEST, b: RD.NECK, radius: 0.20 },
-  { name: 'abdomen', zone: 'body', a: RD.PELVIS, b: RD.CHEST, radius: 0.185 },
-  { name: 'upperarm_l', zone: 'limb', a: RD.SHOULDER_L, b: RD.ELBOW_L, radius: 0.075 },
-  { name: 'forearm_l', zone: 'limb', a: RD.ELBOW_L, b: RD.HAND_L, radius: 0.062 },
-  { name: 'upperarm_r', zone: 'limb', a: RD.SHOULDER_R, b: RD.ELBOW_R, radius: 0.075 },
-  { name: 'forearm_r', zone: 'limb', a: RD.ELBOW_R, b: RD.HAND_R, radius: 0.062 },
-  { name: 'thigh_l', zone: 'limb', a: RD.HIP_L, b: RD.KNEE_L, radius: 0.098 },
-  { name: 'shin_l', zone: 'limb', a: RD.KNEE_L, b: RD.FOOT_L, radius: 0.078 },
-  { name: 'thigh_r', zone: 'limb', a: RD.HIP_R, b: RD.KNEE_R, radius: 0.098 },
-  { name: 'shin_r', zone: 'limb', a: RD.KNEE_R, b: RD.FOOT_R, radius: 0.078 }
+  { name: 'head', bone: BONE.HEAD, zone: 'head', a: RD.NECK, b: RD.HEAD, radius: 0.115, extend: 0.05 },
+  { name: 'chest', bone: BONE.CHEST, zone: 'body', a: RD.CHEST, b: RD.NECK, radius: 0.20 },
+  { name: 'abdomen', bone: BONE.PELVIS, zone: 'body', a: RD.PELVIS, b: RD.CHEST, radius: 0.185 },
+  { name: 'upperarm_l', bone: BONE.UPPERARM_L, zone: 'limb', a: RD.SHOULDER_L, b: RD.ELBOW_L, radius: 0.075 },
+  { name: 'forearm_l', bone: BONE.FOREARM_L, zone: 'limb', a: RD.ELBOW_L, b: RD.HAND_L, radius: 0.062 },
+  { name: 'upperarm_r', bone: BONE.UPPERARM_R, zone: 'limb', a: RD.SHOULDER_R, b: RD.ELBOW_R, radius: 0.075 },
+  { name: 'forearm_r', bone: BONE.FOREARM_R, zone: 'limb', a: RD.ELBOW_R, b: RD.HAND_R, radius: 0.062 },
+  { name: 'thigh_l', bone: BONE.THIGH_L, zone: 'limb', a: RD.HIP_L, b: RD.KNEE_L, radius: 0.098 },
+  { name: 'shin_l', bone: BONE.SHIN_L, zone: 'limb', a: RD.KNEE_L, b: RD.FOOT_L, radius: 0.078 },
+  { name: 'thigh_r', bone: BONE.THIGH_R, zone: 'limb', a: RD.HIP_R, b: RD.KNEE_R, radius: 0.098 },
+  { name: 'shin_r', bone: BONE.SHIN_R, zone: 'limb', a: RD.KNEE_R, b: RD.FOOT_R, radius: 0.078 }
 ];
 
+const _inverse = new THREE.Matrix4();
+const _local = new THREE.Vector3();
 const _geometryCache = new Map();
 
 function soldierGeometry(team, variant, rng) {
@@ -42,6 +44,7 @@ export class Character {
     this.id = id;
     this.team = team;
     this.alive = true;
+    this.onDamaged = this.onNearMiss = this.onKilled = null;
     this.health = 100;
     this.maxHealth = 100;
     this.position = new THREE.Vector3();
@@ -93,6 +96,8 @@ export class Character {
     this.deathTime = -1;
     this.hitFlash = 0;
     this.ragdoll.deactivate();
+    this.bledOut = false;
+    this.material.uniforms.uWound.value.w = -1;
     this.mesh.visible = true;
     this.rig.root.copy(position);
     this.rig.yaw = yaw;
@@ -106,7 +111,14 @@ export class Character {
     this.lastDamageFrom = info.source ?? null;
     this.onDamaged?.(amount, info);
 
-    // A body shot staggers the torso away from the impact.
+    if (info.point && info.part) {
+      // Keep the stain fixed to the struck limb as the pose changes.
+      const index = HITBOX_DEFS.find(hit => hit.name === info.part)?.bone;
+      if (index !== undefined) {
+        _local.copy(info.point).applyMatrix4(_inverse.copy(this.rig.matrices[index]).invert());
+        this.material.uniforms.uWound.value.set(_local.x, _local.y, _local.z, index);
+      }
+    }
     if (info.direction) {
       this.rig.addHitReaction(info.direction.x, info.direction.z, Math.min(0.35, amount * 0.006));
     }
@@ -123,8 +135,8 @@ export class Character {
     this.deathTime = 0;
     const impulse = _impulse.set(0, 0, 0);
     if (info?.direction) {
-      impulse.copy(info.direction).multiplyScalar(info.impulse ?? 8);
-      impulse.y += 1.4;
+      impulse.copy(info.direction).multiplyScalar(info.impulse ?? 4);
+      impulse.y += info.zone === 'head' ? 0.38 : 0.15;
     }
     this.ragdoll.activate(
       (index, out) => this.rig.getJoint(index, out),
@@ -137,7 +149,7 @@ export class Character {
 
   /**
    * @param dt seconds
-   * @param control  { moveX, moveZ, yaw, pitch, stance, aiming } from the AI
+   * @param {object} [control] Movement, aim and stance from the AI
    */
   update(dt, control) {
     // previous pose captured before the new one overwrites it
@@ -156,8 +168,8 @@ export class Character {
       // Feet sample the ground independently so the stance follows slopes and
       // kerbs instead of floating over them.
       const cy = Math.cos(this.yaw), sy = Math.sin(this.yaw);
-      this.rig.groundL = this._groundAt(this.position.x - cy * 0.11, this.position.z - sy * 0.11);
-      this.rig.groundR = this._groundAt(this.position.x + cy * 0.11, this.position.z + sy * 0.11);
+      this.rig.groundL = this._groundAt(this.position.x - cy * 0.11, this.position.z + sy * 0.11);
+      this.rig.groundR = this._groundAt(this.position.x + cy * 0.11, this.position.z - sy * 0.11);
 
       this.rig.update(dt, {
         velocity: this.velocity,

@@ -28,6 +28,8 @@ uniform mat4 uPrevViewProjection;
 uniform vec4 uJitter;
 uniform float uHitFlash;
 
+out vec3 vLocal;
+flat out int vBone;
 out vec3 vWorldPos;
 out vec3 vNormal;
 out vec2 vUv;
@@ -39,6 +41,8 @@ out vec4 vPrevClip;
 
 void main(){
   int b = int(aBone + 0.5);
+  vLocal = position;
+  vBone = b;
   mat4 bone = uBones[b];
   vec4 wp = bone * vec4(position, 1.0);
   vWorldPos = wp.xyz;
@@ -72,6 +76,9 @@ uniform mat4 viewMatrix;
 uniform float uDetailStrength;
 uniform float uHitFlash;
 
+uniform vec4 uWound;
+in vec3 vLocal;
+flat in int vBone;
 in vec3 vWorldPos;
 in vec3 vNormal;
 in vec2 vUv;
@@ -115,6 +122,19 @@ void main(){
   float rough = clamp(orm.g * (0.92 + vWear * 0.2), 0.06, 1.0);
   float metal = orm.b;
 
+  vec2 clothUV = vLocal.xy + vLocal.zy * vec2(0.77, 0.31);
+  if (vLayer > 16.5 && vBone != 2) {
+    float camoMask = fbm(clothUV * vec2(11., 19.), 3, .52);
+    albedo *= mix(vec3(.46,.52,.41),vec3(1.52,1.32,1.03),smoothstep(.40,.44,camoMask));
+    albedo *= 1. - .45 * smoothstep(.59,.61,camoMask);
+  }
+  if (vBone == int(uWound.w)) {
+    float d = distance(vLocal, uWound.xyz) + .065 * (vnoise(clothUV * 86.) - .5);
+    float wet = 1. - smoothstep(.072, .15, d);
+    albedo = mix(albedo, vec3(.135,.004,.002) * (.38 + .62 * smoothstep(.02,.08,d)), wet);
+    rough = mix(rough, .24, wet);
+  }
+
   vec3 mapN = nrmTex * 2.0 - 1.0;
   mapN.xy *= uDetailStrength * mix(1.0, 0.3, clamp(viewDist / 34.0, 0.0, 1.0));
   vec3 N = perturbNormal(normalize(vNormal), V, vUv, normalize(mapN));
@@ -125,7 +145,7 @@ void main(){
   vec3 direct = s.direct;
   vec3 ambient = s.ambient;
   // brief bright wash when a round lands, so hits read even in shadow
-  direct += albedo * uHitFlash * 6.0;
+  direct += albedo * uHitFlash * vec3(2.8, 0.55, 0.3);
 
   float fogAmount = 1.0 - exp(-viewDist * uFogDensity);
   direct = mix(direct, vec3(0.0), fogAmount);

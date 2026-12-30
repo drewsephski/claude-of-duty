@@ -20,13 +20,13 @@ export function createGradingLUT() {
 
         // lift / gamma / gain
         const lift = [0.006, 0.008, 0.016];
-        const gain = [1.012, 1.0, 0.976];
+        const gain = [0.993, 1.006, 1.013];
         cr = (cr + lift[0] * (1 - cr)) * gain[0];
         cg = (cg + lift[1] * (1 - cg)) * gain[1];
         cb = (cb + lift[2] * (1 - cb)) * gain[2];
 
         // soft S-curve contrast around 0.44
-        const pivot = 0.44, contrast = 1.08;
+        const pivot = 0.44, contrast = 1.13;
         cr = contrastCurve(cr, pivot, contrast);
         cg = contrastCurve(cg, pivot, contrast);
         cb = contrastCurve(cb, pivot, contrast);
@@ -37,10 +37,11 @@ export function createGradingLUT() {
         // tops end up rose-tinted across the whole frame.
         const l = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
         const warm = smoothstep(0.35, 0.95, l);
-        cr += warm * 0.012;
-        cb -= warm * 0.014;
+        cr += warm * 0.007;
+        cb -= warm * 0.009;
         const cool = 1 - smoothstep(0.0, 0.35, l);
-        cb += cool * 0.018;
+        cg += cool * 0.011;
+        cb += cool * 0.015;
         cr -= cool * 0.006;
 
         // global saturation with highlight desaturation to protect sky/flash

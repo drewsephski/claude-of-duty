@@ -7,6 +7,7 @@ import { SeededRandom, WORLD_SEED } from '../core/SeededRandom.js';
 import { MaterialLibrary } from '../world/MaterialLibrary.js';
 import { MaterialFactory } from '../render/Materials.js';
 import { RenderGraph } from '../render/RenderGraph.js';
+import { NEST, POSTS } from '../world/Towers.js';
 import { World } from '../world/World.js';
 
 import { RigidWorld } from '../physics/RigidWorld.js';
@@ -144,7 +145,9 @@ export class Game {
     this.canvas = canvas;
     this.uiRoot = uiRoot;
     this.state = 'loading';       // loading | menu | playing | paused | ended
+    this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
     this.time = 0;
+    this._hudElapsed = 0;
     this.frameStats = { fps: 0, cpu: 0, drawCalls: 0, triangles: 0 };
     /** Optional per-frame observer, used by the automated profiler. */
     this.onFrame = null;
@@ -260,7 +263,7 @@ export class Game {
     this.viewModel = new ViewModel(this.factory, this.graph.vmPrevViewProjection);
     this.weapon = new Weapon({
       audio: this.audio, viewModel: this.viewModel,
-      player: this.player, combat: this.combat
+      player: this.player, combat: this.combat, owner: this.playerTarget
     });
     this.grenades = new GrenadeController({
       player: this.player, audio: this.audio,
@@ -286,8 +289,8 @@ export class Game {
     this.match = new Match({ scoreLimit: 30, timeLimit: 600 });
 
     await loading.step(0.88, 'Building interface');
-    this.hud = new HUD(this.uiRoot);
-    this.menu = new Menu(this.uiRoot, { audio: this.audio });
+    this.hud = new HUD(this.uiRoot, this.nav);
+    this.menu = new Menu(this.uiRoot, { audio: this.audio, renderer: this.renderer });
 
     this._wireCallbacks();
 
@@ -366,42 +369,48 @@ export class Game {
 
   _wireCallbacks() {
     // ---- combat feedback into the HUD and audio
-    this.combat.onHitConfirm = ({ zone, damage, killed, position }) => {
-      this.hud.showHitmarker(killed);
-      this.audio.playHitmarker(killed);
-      this._pendingHits.push({ position, damage, headshot: zone === 'head' });
-      this.match.registerShot(0, true);
-    };
-    this.combat.onKill = (owner, victim, zone) => {
-      if (owner === this.playerTarget || owner === this.player) {
-        this.match.registerKill(0, victim.id, { headshot: zone === 'head' });
+    this.combat.onHitConfirm = ({ target, zone, damage, killed, position }) => {
+      // Resolve a shotgun blast as one hit per target. Avoid firing nine
+      // audio cues or stacking damage labels over the same target.
+      const prior = this._pendingHits.find(h => h.target === target && h.shot === this.weapon.totalShots);
+      if (prior) {
+        prior.damage += damage;
+        prior.headshot ||= zone === 'head';
+        prior.killed ||= killed;
+      } else {
+        this._pendingHits.push({ target, position, damage, killed, headshot: zone === 'head', shot: this.weapon.totalShots });
       }
+      this.match.registerHit(0);
+    };
+    this.director.onAgentFire = (id, position) => {
+      this.match.registerShot(id);
+      this.hud.radar.ping(id, position, this.match.elapsed);
     };
     this.weapon.onFire = () => {
-      this.match.registerShot(0, false);
+      this.match.registerShot(0);
       this.director.playerFired(this.player.eye);
     };
 
     // ---- the player taking hits
     this.playerTarget.onDamaged = (amount, info) => {
+      if (info?.kind !== 'explosion' && info?.source?.id != null) this.match.registerHit(info.source.id);
       this.hud.flashDamage(Math.min(0.75, amount / 55));
       this.audio.playHurt();
       if (info?.point) {
         // Arrow points at the shooter, relative to where the player is looking.
-        _dir.subVectors(info.source?.position ?? info.point, this.player.eye);
-        const angle = Math.atan2(_dir.x, -_dir.z) - Math.atan2(
-          -Math.sin(this.player.yaw), -Math.cos(this.player.yaw)
-        );
-        this.hud.showDamageDirection(-angle);
+        const origin = info.kind === 'explosion' ? info.point : info.source?.position ?? info.point;
+        _dir.subVectors(origin, this.player.eye);
+        this.hud.showDamageDirection(Math.atan2(_dir.x, -_dir.z), this.player.yaw);
       }
     };
-    this.player.onDeath = (source) => {
-      this._onPlayerDeath(source);
+    this.player.onDeath = (source, zone) => {
+      this._onPlayerDeath(source, zone);
     };
 
     // ---- AI deaths feed the scoreboard
     this.director.onAgentKilled = (agent, info) => {
-      const killerId = info?.source === this.playerTarget ? 0 : info?.source?.id ?? null;
+      this.hud.radar.contacts.delete(agent.character.id);
+      const killerId = (info?.source === this.playerTarget || info?.source === this.player) ? 0 : info?.source?.id ?? null;
       this.match.registerKill(killerId ?? null, agent.character.id, {
         headshot: info?.zone === 'head'
       });
@@ -410,8 +419,10 @@ export class Game {
     this.match.onKill = (event) => {
       this.hud.addKill(event);
       if (event.involvesPlayer === 'killer') {
-        if (event.streak === 3) this.hud.announce('Triple', 'three without dying');
-        else if (event.streak === 5) this.hud.announce('Rampage', 'five without dying');
+        if (Settings.data.showRadar && event.streak > 0 && event.streak % 3 === 0) {
+          this.hud.radar.recon(this.match.elapsed);
+          this.hud.announce('Recon online', event.streak + ' streak  ·  12s sweep');
+        } else if (event.streak === 5) this.hud.announce('Rampage', 'five without dying');
         else if (event.streak >= 8 && event.streak % 3 === 2) this.hud.announce('Unstoppable', `${event.streak} streak`);
       }
     };
@@ -457,6 +468,21 @@ export class Game {
     this.hud.setVisible(true);
     this.state = 'playing';
 
+    const { towers, weapon } = this.menu.loadout;
+    this.towers = this.director.towers = towers;
+    this.world.setTowers(towers);
+    for (const system of [this.combat, this.rigid, this.player.controller, this.director]) {
+      system.bvh = this.world.bvh;
+    }
+    this.weapon.equip(weapon);
+    this.viewModel.equip(weapon.id);
+    this.player.opticZoom = weapon.zoom ?? 1;
+    this.player.adsTime = weapon.adsTime;
+    this._adsZoomApplied = -1;
+    this.grenades.reset();
+    this._pendingHits.length = 0;
+    this.match.scoreLimit = towers ? 12 : 30;
+    this.match.timeLimit = towers ? 300 : 600;
     this.match.reset();
     this.match.registerPlayer(0, { name: 'YOU', team: 'A', isLocal: true });
 
@@ -465,7 +491,7 @@ export class Game {
     // stealing kills makes the score on the HUD somebody else's business.
     this.director.dispose();
     const [lo, hi] = DIFFICULTY_SKILL[Settings.data.difficulty] ?? DIFFICULTY_SKILL.regular;
-    this.director.spawnTeam('B', OPPOSITION, [lo, hi]);
+    this.director.spawnTeam('B', towers ? POSTS.length : OPPOSITION, [lo, hi]);
     for (const c of this.director.characters) {
       const idx = this.match.players.size;
       const name = Match.callsign(c.team, idx);
@@ -484,12 +510,14 @@ export class Game {
     });
 
     this.input.requestLock();
-    this.hud.announce('Contact expected', 'Suq Al-Rimal — 13:40');
+    if (towers) this.hud.announce('Sniper towers', 'First to 12  ·  Crouch to take cover');
+    else this.hud.announce('Suq Al-Rimal', Settings.data.showRadar ? 'First to 30  ·  3 kills in one life for recon' : 'First to 30');
   }
 
   pause() {
     if (this.state !== 'playing') return;
     this.state = 'paused';
+    this.menu.hideBoard();
     this.menu.showPause();
     this.input.releaseLock();
     this.audio.setMuffle(0.55);
@@ -505,6 +533,10 @@ export class Game {
 
   quitToMenu() {
     this.state = 'menu';
+    this.director.dispose();
+    this.combat.clear();
+    this.world.setTowers(false);
+    this._applyAdsZoom(0);
     this.hud.setVisible(false);
     this.hud.clear();
     this.menu.hideBoard();
@@ -518,20 +550,25 @@ export class Game {
     this.hud.setVisible(false);
     this.input.releaseLock();
     this.audio.playStinger(true);
-    this.menu.showBoard({
-      won: winner === 'A',
-      scoreA: this.match.scores.A,
-      scoreB: this.match.scores.B,
-      rows: this.match.scoreboard(),
-      reason
+    // Damage emits the kill before the hit confirmation. Let the last shot
+    // finish recording its accuracy before taking the final snapshot.
+    queueMicrotask(() => {
+      if (this.state !== 'ended') return;
+      this.menu.showBoard({
+        result: winner === null ? 'Draw' : winner === 'A' ? 'Victory' : 'Defeat',
+        scoreA: this.match.scores.A,
+        scoreB: this.match.scores.B,
+        rows: this.match.scoreboard(),
+        reason
+      });
     });
   }
 
-  _onPlayerDeath(source) {
+  _onPlayerDeath(source, zone) {
     this.respawnTimer = this.match.respawnDelay;
     const name = source?.name ?? 'the world';
     this.hud.showRespawn(name, this.respawnTimer);
-    this.match.registerKill(source?.id ?? null, 0, { headshot: false });
+    this.match.registerKill(source?.id ?? null, 0, { headshot: zone === 'head' });
     this.audio.setMuffle(0.35);
     this.weapon.setTrigger(false);
   }
@@ -583,25 +620,31 @@ export class Game {
     // Including the opening one. The map's spawn list predates the navmesh and
     // is not checked against it, and one of its points is inside a building —
     // which is where every match was starting.
-    _spawn.copy(this._pickRespawn() ?? this.world.spawns.A[0]);
-    _spawn.y = this.world.groundAt(_spawn.x, _spawn.z) + 0.08;
+    if (this.towers) {
+      _spawn.copy(NEST).y += 0.05;
+    } else {
+      _spawn.copy(this._pickRespawn() ?? this.world.spawns.A[0]);
+      _spawn.y = this.world.groundAt(_spawn.x, _spawn.z) + 0.08;
+    }
     this.player.spawn(_spawn);
 
-    // Face the fight: the nearest living enemy if there is one, otherwise the
-    // middle of the street. Coming back in staring at a wall is a free death.
-    let face = null, faceDist = Infinity;
-    for (const c of this.director.characters) {
-      if (!c.alive || c.team === this.player.team) continue;
-      const d = c.position.distanceToSquared(_spawn);
-      if (d < faceDist) { faceDist = d; face = c.position; }
+    // Frame all three towers. In the street, face the nearest living enemy.
+    let face = POSTS[1];
+    if (!this.towers) {
+      face = null;
+      let nearest = Infinity;
+      for (const c of this.director.characters) {
+        if (!c.alive || c.team === this.player.team) continue;
+        const d = c.position.distanceToSquared(_spawn);
+        if (d < nearest) { nearest = d; face = c.position; }
+      }
     }
-    const tx = face ? face.x : 0, tz = face ? face.z : 0;
-    this.player.yaw = Math.atan2(-(tx - _spawn.x), -(tz - _spawn.z));
-    this.player.pitch = 0;
-    this.weapon.ammo = this.weapon.spec.magSize;
-    this.weapon.reserve = this.weapon.spec.reserve;
-    this.weapon.reloading = false;
-    this.weapon.boltLocked = false;
+    const dx = (face?.x ?? 0) - _spawn.x, dz = (face?.z ?? 0) - _spawn.z;
+    this.player.yaw = Math.atan2(-dx, -dz);
+    this.player.pitch = this.towers ? Math.atan2(face.y - _spawn.y - 0.29, Math.hypot(dx, dz)) : 0;
+    this.playerTarget.sync();
+    this.input.aimToggled = false;
+    this.weapon.reset();
     this.hud.hideRespawn();
     this.hud.setDeathFade(0);
     this.audio.setMuffle(0);
@@ -625,10 +668,17 @@ export class Game {
     this._steppedThisFrame = true;
     if (this.state !== 'playing') return;
 
+    this._hudElapsed += dt;
     this.match.update(dt);
+    if (this.match.ended) return;
 
     if (this.player.alive) {
-      const firing = this.input.action('fire');
+      if (Settings.data.controls !== 'mouse') {
+        const look = this.input.updateKeyboardAim(dt, this.player.adsBlend);
+        this.player.look(look.x, look.y);
+      }
+      const tapped = this.input.actionPressed('fire');
+      const firing = this.input.action('fire') || tapped;
       if (this.input.actionPressed('grenade')) this.grenades.toggle();
       this.grenades.update(dt, { firing });
 
@@ -636,10 +686,13 @@ export class Game {
       // right mouse button — there is nothing to aim down.
       const armed = !this.grenades.blocksWeapon;
       this.weapon.setTrigger(armed && firing);
-      this.player.wantsAds = armed && this.input.action('aim');
       if (armed && this.input.actionPressed('reload')) this.weapon.startReload();
       if (armed && this.input.actionPressed('fireMode')) this.weapon.cycleFireMode();
-      if (armed && this.input.actionPressed('inspect')) this._inspect();
+      this.player.wantsAds = armed && !this.weapon.reloading && this.input.action('aim');
+      if (armed && !this.weapon.reloading && !firing && !this.player.wantsAds && this.input.actionPressed('inspect')) this._inspect();
+      if ((firing || this.player.wantsAds || !armed) && this.viewModel.action?.name === 'inspect') {
+        this.viewModel.cancelAction();
+      }
     } else {
       this.grenades.stow();
       this.grenades.update(dt, { firing: false });
@@ -654,6 +707,9 @@ export class Game {
     }
 
     this.player.update(dt, this.time);
+    if (this.towers && this.player.alive && this.player.position.y < NEST.y - 2) {
+      this.player.applyDamage(999, null, 'fall');
+    }
     this.playerTarget.sync();
     this.weapon.update(dt, this.time);
     this.director.update(dt);
@@ -684,7 +740,10 @@ export class Game {
         wallProximity: this._wallProximity(),
         grenade: this.grenades
       });
-      this.viewModel.root.visible = this.player.alive;
+      const scoped = !!this.weapon.spec.zoom && this.player.adsBlend > 0.76 && this.player.alive;
+      this.viewModel.root.visible = this.player.alive && !scoped;
+      this.hud.setScope(scoped);
+      if (this.towers) this.hud.updateGlints(this.director.agents, this.camera);
     } else {
       this._menuCamera(dt);
     }
@@ -717,7 +776,8 @@ export class Game {
     );
 
     this._captureRequest?.();
-    this._updateHud(dt);
+    this._updateHud(this._hudElapsed);
+    this._hudElapsed = 0;
 
     // Only retire unconsumed key edges once the simulation has actually had a
     // look at them. Render runs every frame; the fixed step only runs when the
@@ -752,16 +812,12 @@ export class Game {
     });
   }
 
-  /** Slow orbit over the street behind the menu. */
+  /** Stay over the market stalls so the camera never orbits through buildings. */
   _menuCamera(dt) {
-    this._menuAngle = (this._menuAngle ?? 0) + dt * 0.045;
-    const r = 46;
-    const a = this._menuAngle;
-    const x = Math.sin(a) * r * 0.5;
-    const z = Math.cos(a) * r;
-    const y = this.world.groundAt(x, z) + 9.5 + Math.sin(a * 1.7) * 1.6;
-    this.camera.position.set(x, y, z);
-    this.camera.lookAt(0, this.world.groundAt(0, 0) + 3.2, 0);
+    if (!this.reducedMotion.matches) this._menuAngle = (this._menuAngle ?? 0) + dt * 0.09;
+    const a = this._menuAngle ?? 0;
+    this.camera.position.set(3 + Math.sin(a) * 1.8, 4.7, -20 - Math.cos(a) * 2);
+    this.camera.lookAt(13, 3.6, 18);
     this.camera.updateMatrixWorld();
     this.vmCamera.position.copy(this.camera.position);
     this.vmCamera.quaternion.copy(this.camera.quaternion);
@@ -802,7 +858,11 @@ export class Game {
 
     const t = blend * blend * (3 - 2 * blend);
     const sprint = 1 + this._sprintFov * (SPRINT_FOV_GAIN - 1) * (1 - t);
-    this.camera.fov = this._baseFov * (1 - t * (1 - ADS_WORLD_ZOOM)) * sprint;
+    const zoom = this.weapon.spec.zoom;
+    const aimedFov = zoom
+      ? 360 / Math.PI * Math.atan(Math.tan(this._baseFov * Math.PI / 360) / zoom)
+      : this._baseFov * ADS_WORLD_ZOOM;
+    this.camera.fov = THREE.MathUtils.lerp(this._baseFov, aimedFov, t) * sprint;
     this.camera.updateProjectionMatrix();
     this.vmCamera.fov = this._baseVmFov * (1 - t * (1 - ADS_VIEWMODEL_ZOOM));
     this.vmCamera.updateProjectionMatrix();
@@ -838,23 +898,32 @@ export class Game {
     if (this.state !== 'playing' && this.state !== 'paused') return;
 
     const w = this.weapon.hudState();
-    this.hud.updateAmmo(w.ammo, w.reserve, w.mode, w.reloading);
+    this.hud.updateAmmo(w, this.player.alive && !this.grenades.blocksWeapon);
+    this.hud.radar.update(this.player, this.director.characters, this.towers, this.match.elapsed);
+    if (this.state === 'playing' && this.input.action('scoreboard')) {
+      if (!this.menu.boardVisible || this.match.elapsed >= this._nextBoardRefresh) {
+        this._nextBoardRefresh = this.match.elapsed + .25;
+        this.menu.showBoard({
+          result: this.towers ? 'Sniper towers' : 'Street battle', live: true,
+          scoreA: this.match.scores.A, scoreB: this.match.scores.B,
+          rows: this.match.scoreboard(), reason: 'First to ' + this.match.scoreLimit
+        });
+      }
+    } else if (this.menu.boardVisible) this.menu.hideBoard();
     this.hud.updateHealth(this.player.health, this.player.maxHealth);
     this.hud.updateGrenades(this.grenades.hudState());
     this.hud.updateStance(
       this.player.crouched, this.player.sprinting,
       this.player.adsBlend > 0.6, Math.abs(this.player.leanBlend) > 0.25
     );
-    // One personal tally, not a team score: kills against the clock, and the
-    // losses column so the run has a cost attached to it.
     const me = this.match.localPlayer();
     this.hud.updateScore(
-      me?.kills ?? 0, me?.deaths ?? 0, this.match.timeLeft, this.match.scoreLimit
+      this.match.scores.A, this.match.scores.B, this.match.timeLeft, this.match.scoreLimit, me?.streak ?? 0
     );
     this.hud.updateCompass(this.player.yaw);
     this.hud.updateCrosshair(
       w.spread, this.camera.fov * Math.PI / 180, this.graph.height,
-      this.player.adsBlend > 0.62 || !this.player.alive
+      this.player.adsBlend > 0.62 || !this.player.alive || this.weapon.reloading || this.player.sprinting
     );
 
     if (!this.player.alive) {
@@ -866,6 +935,11 @@ export class Game {
     }
 
     // Damage numbers are projected here, once, rather than tracked in 3D.
+    if (this._pendingHits.length) {
+      const killed = this._pendingHits.some(h => h.killed);
+      this.hud.showHitmarker(killed);
+      this.audio.playHitmarker(killed);
+    }
     for (const hit of this._pendingHits) {
       _proj.copy(hit.position).project(this.camera);
       if (_proj.z < 1) {
@@ -965,6 +1039,9 @@ export class Game {
   }
 
   _applySettings(key) {
+    if (key === 'showRadar' || key === '*') {
+      this.hud.radar.el.hidden = !Settings.data.showRadar;
+    }
     if (key === 'quality' || key === '*') {
       this.quality = Settings.preset;
       // setQuality reaches the shadow maps, AO, clouds and render scale; just
@@ -999,10 +1076,18 @@ export class Game {
 
   /** Global keys that work in every state. */
   handleKey(code) {
+    if (!this.menu || this.menu._listening) return false;
+    if (this.menu.settingsOpen) {
+      if (code !== 'Escape' && code !== 'KeyO') return false;
+      this.menu.toggleSettings(false);
+      return true;
+    }
+    if (this.state === 'menu' && this.menu.loadout.handleKey(code)) return true;
+    // Even while pointer lock is pending, Tab belongs to the live board.
+    if (this.state === 'playing' && code === Settings.data.keybinds.scoreboard) return true;
     if (code === Settings.data.keybinds.pause) {
       if (this.state === 'playing') this.pause();
       else if (this.state === 'paused') this.resume();
-      else if (this.menu.settingsOpen) this.menu.toggleSettings(false);
       return true;
     }
     if (code === 'Enter' && this.state === 'menu') { this.startMatch(); return true; }

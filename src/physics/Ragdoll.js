@@ -10,9 +10,11 @@ import { closestPointOnTriangleSoup } from './BVH.js';
  * body reacts in the right direction, then everything settles and sleeps.
  */
 
-const GRAVITY = -17.5;
+const GRAVITY = -12.5;
 const ITERATIONS = 6;
-const PARTICLE_RADIUS = 0.075;
+// Head and plate carrier need more clearance than wrists and ankles.
+const RADII = [0.123, 0.09, 0.158, 0.112, 0.087, 0.06, 0.048, 0.087, 0.06, 0.048,
+  0.09, 0.082, 0.064, 0.09, 0.082, 0.064];
 
 // Skeleton definition — indices into the particle array.
 export const RD = {
@@ -40,7 +42,11 @@ const STRUTS = [
   [RD.SHOULDER_R, RD.PELVIS, 0.52, 0.5],
   [RD.NECK, RD.HIP_L, 0.62, 0.25],
   [RD.NECK, RD.HIP_R, 0.62, 0.25],
-  [RD.HEAD, RD.CHEST, 0.34, 0.6]
+  [RD.HEAD, RD.CHEST, 0.34, 0.6],
+  [RD.NECK, RD.SHOULDER_L, 0.19, 0.85],
+  [RD.NECK, RD.SHOULDER_R, 0.19, 0.85],
+  [RD.SHOULDER_L, RD.HIP_R, 0.59, 0.6],
+  [RD.SHOULDER_R, RD.HIP_L, 0.59, 0.6]
 ];
 
 // Cone limits: [joint, parent, grandparent, maxAngleRad]
@@ -72,6 +78,7 @@ export class Ragdoll {
     this.age = 0;
     this.maxAge = 16;
     this._tris = [];
+    this.links = [...BONES, ...STRUTS].map(link => [...link]);
     this.bounds = new THREE.Box3();
     this.groundedTimer = 0;
   }
@@ -89,6 +96,12 @@ export class Ragdoll {
       this.vel[i * 3 + 2] = velocity.z;
     }
     this.prev.set(this.pos);
+    // Preserve the actual posed lengths. Forcing a crouch or extended stride
+    // into nominal lengths in a single 120 Hz tick launches the limbs.
+    for (const link of this.links) {
+      const [a, b] = link;
+      link[2] = this.getParticle(a, _a).distanceTo(this.getParticle(b, _b));
+    }
 
     if (hitPoint && hitImpulse) {
       for (let i = 0; i < PARTICLE_COUNT; i++) {
@@ -153,12 +166,7 @@ export class Ragdoll {
 
   _solveDistance() {
     const p = this.pos, im = this.invMass;
-    for (let k = 0; k < BONES.length; k++) {
-      const [a, b, rest] = BONES[k];
-      solveDist(p, im, a, b, rest, 1.0);
-    }
-    for (let k = 0; k < STRUTS.length; k++) {
-      const [a, b, rest, stiff] = STRUTS[k];
+    for (const [a, b, rest, stiff = 1] of this.links) {
       solveDist(p, im, a, b, rest, stiff);
     }
   }
@@ -195,22 +203,23 @@ export class Ragdoll {
     const soup = this.bvh.soup;
     for (let i = 0; i < PARTICLE_COUNT; i++) {
       const i3 = i * 3;
+      const radius = RADII[i];
       const x = p[i3], y = p[i3 + 1], z = p[i3 + 2];
       let count = 0;
       const tris = this._tris;
       this.bvh.overlapBox(
-        x - PARTICLE_RADIUS, y - PARTICLE_RADIUS, z - PARTICLE_RADIUS,
-        x + PARTICLE_RADIUS, y + PARTICLE_RADIUS, z + PARTICLE_RADIUS,
+        x - radius, y - radius, z - radius,
+        x + radius, y + radius, z + radius,
         (t) => { if (count < 24) tris[count++] = t; }
       );
       for (let c = 0; c < count; c++) {
         closestPointOnTriangleSoup(soup, tris[c], p[i3], p[i3 + 1], p[i3 + 2], _cp);
         _d.set(p[i3] - _cp.x, p[i3 + 1] - _cp.y, p[i3 + 2] - _cp.z);
         const dist = _d.length();
-        if (dist >= PARTICLE_RADIUS) continue;
+        if (dist >= radius) continue;
         if (dist < 1e-6) this.bvh.triangleNormal(tris[c], _d);
         else _d.multiplyScalar(1 / dist);
-        const pen = PARTICLE_RADIUS - dist;
+        const pen = radius - dist;
         p[i3] += _d.x * pen;
         p[i3 + 1] += _d.y * pen;
         p[i3 + 2] += _d.z * pen;

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { buildTowers } from './Towers.js';
 import { BVH } from '../physics/BVH.js';
 import { MapGenerator, MAP, groundHeightAt } from './MapGenerator.js';
 import { ClothSystem, CableSystem } from './ClothSystem.js';
@@ -24,7 +25,8 @@ export class World {
 
     this.data = data;
     this.soup = data.soup;
-    this.bvh = new BVH(data.soup);
+    this.towers = null;
+    this.bvh = this.streetBvh = new BVH(data.soup);
     const tBvh = performance.now();
 
     const staticMat = this.factory.create({ name: 'world-static' });
@@ -63,6 +65,12 @@ export class World {
       cables: data.cables.length
     };
     return this;
+  }
+
+  setTowers(enabled) {
+    if (enabled) this.towers ??= buildTowers(this);
+    if (this.towers) this.towers.mesh.visible = enabled;
+    this.bvh = enabled ? this.towers.bvh : this.streetBvh;
   }
 
   update(dt, time) {

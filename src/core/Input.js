@@ -38,6 +38,9 @@ export class Input {
     this.buttons = [false, false, false];
     this.buttonsPressed = [false, false, false];
     this.locked = false;
+    this.keyboardActive = false;
+    this.aimToggled = false;
+    this.turn = { x: 0, y: 0 };
     this.enabled = true;
     /** Bogus mouse deltas rejected. Diagnostic, and asserted in the tests. */
     this.discardedLookSpikes = 0;
@@ -51,7 +54,7 @@ export class Input {
     this._passThroughCodes = new Set(['F5', 'F11', 'F12']);
     // ...and while it is not locked the menu is a normal focusable document, so
     // only the keys that would move focus out from under it are taken.
-    this._blockedCodes = new Set(['Tab', 'F1', 'F3']);
+    this._blockedCodes = new Set(['F1', 'F3']);
 
     this._bind();
   }
@@ -63,7 +66,7 @@ export class Input {
       // cancelled; F5/F11/F12 stay usable on purpose. Ctrl+W and Ctrl+T are
       // reserved by the browser and cannot be blocked from a page at all,
       // which is why nothing in the default binds pairs with them.
-      if (this.locked ? !this._passThroughCodes.has(e.code) : this._blockedCodes.has(e.code)) {
+      if ((this.locked || this.keyboardActive) ? !this._passThroughCodes.has(e.code) : this._blockedCodes.has(e.code)) {
         e.preventDefault();
       }
       if (e.repeat) return;
@@ -188,6 +191,10 @@ export class Input {
    * says "I want Ctrl to be mine, and I accept fullscreen for it".
    */
   async requestLock() {
+    if (Settings.data.controls === 'keyboard') {
+      this.keyboardActive = true;
+      return;
+    }
     if (this.locked) return;
     // Automation never needs the real mouse, and taking it has a cost that
     // lands on somebody else entirely.
@@ -270,6 +277,13 @@ export class Input {
   }
 
   releaseLock() {
+    this.keyboardActive = false;
+    this.keys.clear();
+    this.buttons.fill(false);
+    this.aimToggled = false;
+    this.turn.x = this.turn.y = 0;
+    this.mouseDX = this.mouseDY = 0;
+    this.endFrame();
     if (document.pointerLockElement) document.exitPointerLock();
     else this._unwind();
   }
@@ -338,7 +352,14 @@ export class Input {
     }
   }
 
+  // Laptop shortcuts supplement the existing bindings. A custom bind wins.
+  laptopKey(code) {
+    return Settings.data.controls !== 'mouse' && !Object.values(Settings.data.keybinds).includes(code);
+  }
+
   action(name) {
+    if (name === 'fire' && this.keys.get('KeyX') && this.laptopKey('KeyX')) return true;
+    if (name === 'aim' && this.aimToggled) return true;
     const code = Settings.data.keybinds[name];
     if (!code) return false;
     const mouse = mouseIndex(code);
@@ -354,6 +375,9 @@ export class Input {
    * through every mode. Consuming here makes it exactly once per press.
    */
   actionPressed(name) {
+    if (name === 'fire' && this.pressedThisFrame.has('KeyX') && this.laptopKey('KeyX')) {
+      return this.pressedThisFrame.delete('KeyX');
+    }
     const code = Settings.data.keybinds[name];
     if (!code) return false;
     const mouse = mouseIndex(code);
@@ -365,10 +389,30 @@ export class Input {
     return this.pressedThisFrame.delete(code);
   }
 
-  /**
-   * Consume the accumulated mouse delta, in radians of view rotation.
-   * The returned vector is reused between calls.
-   */
+  _aimKey(code) {
+    if (!this.keys.get(code) && !this.pressedThisFrame.has(code)) return 0;
+    if (!this.laptopKey(code)) return 0;
+    this.pressedThisFrame.delete(code);
+    return 1;
+  }
+
+  // Short taps make small corrections. A held arrow accelerates into a turn.
+  updateKeyboardAim(dt, ads) {
+    if (this.pressedThisFrame.has('KeyZ') && this.laptopKey('KeyZ')) {
+      this.pressedThisFrame.delete('KeyZ');
+      this.aimToggled = !this.aimToggled;
+    }
+    const x = this._aimKey('ArrowRight') - this._aimKey('ArrowLeft');
+    const y = this._aimKey('ArrowDown') - this._aimKey('ArrowUp');
+    this.turn.x = turnSpeed(x, this.turn.x, dt);
+    this.turn.y = turnSpeed(y, this.turn.y, dt);
+    const rate = dt * (1 - 0.66 * ads) * Settings.data.sensitivity;
+    this._look.x = this.turn.x * rate * 3.5;
+    this._look.y = this.turn.y * rate * 1.9 * (Settings.data.invertY ? -1 : 1);
+    return this._look;
+  }
+
+  /** Accumulated mouse delta in radians. The returned vector is reused. */
   consumeLook() {
     const s = Settings.data.sensitivity * 0.0022;
     this._look.x = this.mouseDX * s;
@@ -385,6 +429,10 @@ export class Input {
     this.buttonsPressed[0] = this.buttonsPressed[1] = this.buttonsPressed[2] = false;
     this.wheel = 0;
   }
+}
+
+function turnSpeed(sign, prior, dt) {
+  return sign * Math.min(1, Math.max(0, sign * prior) + dt * 3.4);
 }
 
 /** Bindings are stored as key codes or `Mouse0`/`Mouse1`/`Mouse2`. */

@@ -15,7 +15,7 @@ export class Loading {
       <div class="bar"><div class="fill"></div></div>
       <div class="stage">Initialising</div>`;
     root.appendChild(this.el);
-    this.fill = this.el.querySelector('.fill');
+    this.fill = /** @type {HTMLDivElement} */ (this.el.querySelector('.fill'));
     this.stageEl = this.el.querySelector('.stage');
   }
 

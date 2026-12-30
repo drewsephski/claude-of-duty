@@ -15,7 +15,9 @@ const uiRoot = document.getElementById('ui-root');
 const game = new Game(canvas, uiRoot);
 
 window.addEventListener('keydown', (e) => {
-  if (e.repeat) return;
+  if (e.repeat || e.defaultPrevented || e.metaKey || e.altKey) return;
+  if (e.target instanceof HTMLSelectElement) return;
+  if (e.code === 'Enter' && e.target instanceof HTMLButtonElement && e.target.matches(':focus-visible')) return;
   if (game.handleKey?.(e.code)) e.preventDefault();
 }, false);
 

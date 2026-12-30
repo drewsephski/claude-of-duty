@@ -96,7 +96,7 @@ export function buildSoldier(team = 'A', variant = 0, rng) {
   const boot = { layer: POLY, tint: [0.15, 0.13, 0.12], wear: 0.75, uvScale: 8 };
   const skin = { layer: CLOTH, tint: pal.skin, wear: 0.25, uvScale: 14 };
   const accent = { layer: NYLON, tint: pal.accent, wear: 0.6, uvScale: 9 };
-  const gun = { layer: METAL, tint: [1, 1, 1], wear: 0.6, uvScale: 9 };
+  const gun = { layer: METAL, tint: [0.22, 0.24, 0.26], wear: 0.6, uvScale: 9 };
   // Team marking. Big, flat and unshaded by detail — this is the part that has
   // to survive being four pixels tall, so it gets no wear and no fine uv.
   const mark = { layer: NYLON, tint: pal.accent, wear: 0.15, uvScale: 3 };
@@ -106,8 +106,10 @@ export function buildSoldier(team = 'A', variant = 0, rng) {
   // ------------------------------------------------------------ pelvis/torso
   b.setBone(BONE.PELVIS);
   b.addBox(0, 0.055, 0, 0.30, 0.17, 0.20, uniform);
-  b.addBox(0, 0.16, -0.005, 0.315, 0.14, 0.205, uniform);
-  b.addBox(0, 0.26, -0.005, 0.325, 0.13, 0.20, uniform);
+  b.addBlob(0, 0.21, -0.005, 0.17, 0.205, 0.112, 16, 9, uniform);
+  for (let i = 0; i < 4; i++) {
+    b.addBox(0, 0.19 + i * 0.041, 0, 0.316, 0.026, 0.224, carrier);
+  }
   // belt with kit
   b.addBox(0, 0.055, 0, 0.315, 0.048, 0.212, { ...carrier, tint: mul(carrier.tint, 0.8) });
   b.addBox(0, 0.055, -0.108, 0.070, 0.040, 0.014, { ...carrier, tint: [0.6, 0.58, 0.5] });
@@ -155,20 +157,28 @@ export function buildSoldier(team = 'A', variant = 0, rng) {
   // neck, then head, then helmet shell over it
   b.addCylinder(0, -0.02, 0.005, 0.052, 0.055, 0.07, 8, { ...skin, caps: false });
   b.addBlob(0, 0.085, 0.004, 0.087, 0.105, 0.098, 12, 8, skin);
-  b.addBox(0, 0.045, -0.070, 0.115, 0.075, 0.045, { ...carrier, tint: [0.20, 0.20, 0.19] }); // face cover
-  b.addBlob(0, 0.098, 0.002, 0.108, 0.108, 0.118, 14, 9, helmetMat);
-  b.addBox(0, 0.055, 0.010, 0.215, 0.030, 0.230, { ...helmetMat, tint: mul(helmetMat.tint, 0.95) });
-  // helmet rails, NVG mount, counterweight, chinstrap
-  b.addBox(0.104, 0.095, 0.004, 0.010, 0.020, 0.150, { ...helmetMat, tint: [0.2, 0.2, 0.2] });
-  b.addBox(-0.104, 0.095, 0.004, 0.010, 0.020, 0.150, { ...helmetMat, tint: [0.2, 0.2, 0.2] });
-  b.addBox(0, 0.130, -0.098, 0.045, 0.035, 0.030, { ...helmetMat, tint: [0.22, 0.22, 0.22] });
-  b.addBox(0, 0.140, -0.115, 0.028, 0.018, 0.028, { ...gun, tint: [0.3, 0.3, 0.3] });
-  b.addBox(0, 0.080, 0.108, 0.085, 0.055, 0.035, { ...carrier, tint: [0.2, 0.2, 0.2] });
-  b.addBox(0, 0.010, 0.030, 0.180, 0.012, 0.150, { ...accent, tint: mul(accent.tint, 0.7) });
-  // eye protection
-  b.addBox(0, 0.078, -0.086, 0.150, 0.036, 0.020, {
-    layer: METAL, tint: [0.12, 0.14, 0.16], wear: 0.2, uvScale: 14
-  });
+  // Balaclava, wraparound lenses, ear protection and a raised helmet brim.
+  const mask = { ...carrier, tint: variant === 1 ? [0.4, 0.33, 0.25] : [0.115, 0.11, 0.1] };
+  const lens = { ...gun, tint: [0.14, 0.23, 0.27], wear: 0.1 };
+  b.addBlob(0, 0.042, -0.037, 0.083, 0.077, 0.081, 14, 8, mask);
+  b.addBlob(0, 0.067, -0.098, 0.022, 0.027, 0.026, 10, 5, mask);
+  b.addBlob(0, 0.155, 0.005, 0.112, 0.087, 0.12, 18, 10, helmetMat);
+  b.addBlob(0, 0.134, -0.027, 0.11, 0.018, 0.116, 16, 6, helmetMat);
+  b.addBox(0, 0.164, -0.112, 0.047, 0.046, 0.021, glove);
+  b.addBox(0, 0.17, -0.126, 0.026, 0.028, 0.013, gun);
+  b.addBox(0, 0.11, 0.112, 0.09, 0.052, 0.034, mask);
+  for (const side of [-1, 1]) {
+    b.addBlob(side * 0.041, 0.098, -0.086, 0.051, 0.032, 0.032, 12, 6, glove);
+    b.addBlob(side * 0.041, 0.098, -0.093, 0.044, 0.024, 0.031, 14, 7, lens);
+    b.addBlob(side * 0.099, 0.075, 0.006, 0.026, 0.056, 0.041, 12, 6, glove);
+    b.addBox(side * 0.106, 0.13, 0.006, 0.016, 0.031, 0.105, carrier);
+    b.addBox(side * 0.117, 0.074, 0.01, 0.016, 0.059, 0.047, helmetMat);
+  }
+  if (variant !== 0) {
+    b.addCylinderBetween(new THREE.Vector3(-0.12, 0.07, 0), new THREE.Vector3(-0.053, 0.038, -0.135),
+      0.004, 0.005, 6, gun);
+    b.addBlob(-0.043, 0.038, -0.135, 0.023, 0.011, 0.012, 8, 5, glove);
+  }
 
   // ------------------------------------------------------------------- arms
   for (const side of [-1, 1]) {
@@ -177,18 +187,21 @@ export function buildSoldier(team = 'A', variant = 0, rng) {
     const hd = side < 0 ? BONE.HAND_L : BONE.HAND_R;
 
     b.setBone(ua);
-    limb(b, BONE_LENGTH[ua], 0.062, 0.052, uniform);
+    limb(b, BONE_LENGTH[ua], 0.073, 0.056, uniform, 12);
     b.addBlob(0, 0.01, 0, 0.075, 0.070, 0.075, 10, 6, { ...carrier, tint: mul(carrier.tint, 0.95) });
     b.addBox(side * 0.055, 0.06, 0, 0.014, 0.055, 0.055, { ...accent, tint: mul(accent.tint, 0.75) });
 
     b.setBone(fa);
-    limb(b, BONE_LENGTH[fa], 0.052, 0.042, uniform);
+    limb(b, BONE_LENGTH[fa], 0.062, 0.043, uniform, 12);
     // rolled cuff and elbow pad
     b.addBlob(0, 0.005, 0, 0.058, 0.050, 0.058, 9, 5, { ...glove, tint: mul(glove.tint, 1.4) });
     b.addBox(0, BONE_LENGTH[fa] - 0.02, 0, 0.092, 0.032, 0.092, { ...uniform, tint: mul(uniform.tint, 0.9) });
 
     b.setBone(hd);
-    b.addBox(0, 0.032, 0, 0.058, 0.080, 0.046, glove);
+    b.addBlob(0, 0.032, 0, 0.04, 0.054, 0.035, 10, 6, glove);
+    for (let i = 0; i < 4; i++) {
+      b.addBlob(0.011, 0.01 + i * 0.019, -0.017, 0.038, 0.011, 0.022, 8, 4, glove);
+    }
     b.addBox(0, 0.070, -0.006, 0.052, 0.030, 0.042, glove);
     b.addBox(0, 0.030, -0.026, 0.050, 0.055, 0.010, { ...glove, tint: mul(glove.tint, 0.7) });
   }
@@ -200,12 +213,14 @@ export function buildSoldier(team = 'A', variant = 0, rng) {
     const ft = side < 0 ? BONE.FOOT_L : BONE.FOOT_R;
 
     b.setBone(th);
-    limb(b, BONE_LENGTH[th], 0.088, 0.070, uniform);
+    limb(b, BONE_LENGTH[th], 0.099, 0.079, uniform, 12);
+    b.addCylinder(0, 0.158, 0, 0.09, 0.087, 0.036, 12, carrier);
     // thigh cargo pocket
-    b.addBox(side * 0.070, 0.19, 0.008, 0.028, 0.130, 0.115, { ...uniform, tint: mul(uniform.tint, 0.92) });
+    b.addBox(side * 0.087, 0.19, 0.008, 0.047, 0.145, 0.123, { ...uniform, tint: mul(uniform.tint, 0.82) });
+    b.addBox(side * 0.091, 0.239, 0.008, 0.051, 0.036, 0.13, carrier);
 
     b.setBone(sh);
-    limb(b, BONE_LENGTH[sh], 0.068, 0.052, uniform);
+    limb(b, BONE_LENGTH[sh], 0.073, 0.054, uniform, 12);
     // knee pad over the top of the shin
     b.addBox(0, 0.030, -0.052, 0.105, 0.115, 0.030, { ...glove, tint: [0.18, 0.17, 0.16] });
     b.addBlob(0, 0.012, -0.032, 0.072, 0.062, 0.062, 10, 6, { ...glove, tint: [0.20, 0.19, 0.18] });
@@ -215,11 +230,12 @@ export function buildSoldier(team = 'A', variant = 0, rng) {
     });
 
     b.setBone(ft);
-    b.addBox(0, 0.030, -0.055, 0.106, 0.085, 0.190, boot);
-    b.addBox(0, -0.008, -0.062, 0.112, 0.030, 0.205, { ...boot, tint: [0.10, 0.09, 0.08] });
-    b.addBox(0, 0.062, 0.010, 0.098, 0.050, 0.100, { ...boot, tint: mul(boot.tint, 1.2) });
+    b.addBlob(0, 0.027, -0.055, 0.064, 0.059, 0.117, 12, 7, boot);
+    b.addBlob(0, 0.073, 0.01, 0.055, 0.071, 0.073, 12, 6, boot);
+    b.addBox(0, -0.021, -0.062, 0.108, 0.030, 0.198, { ...boot, tint: [0.10, 0.09, 0.08] });
+
     for (let i = 0; i < 4; i++) {
-      b.addBox(0, 0.055 - i * 0.014, -0.070, 0.075, 0.005, 0.006, { ...boot, tint: [0.30, 0.28, 0.25] });
+      b.addBox(0, 0.093 - i * 0.006, -0.055 - i * 0.017, 0.065, 0.005, 0.008, { ...boot, tint: [0.30, 0.28, 0.25] });
     }
   }
 
@@ -236,25 +252,20 @@ export function buildSoldier(team = 'A', variant = 0, rng) {
  * the triangles, because at ten metres nobody counts the rail slots.
  */
 function buildThirdPersonCarbine(b, gun, variant) {
-  const poly = { layer: LAYER.POLYMER, tint: [0.9, 0.9, 0.9], wear: 0.55, uvScale: 10 };
-  b.addBox(0, 0, -0.30, 0.040, 0.050, 0.19, gun);            // upper/lower
-  b.addCylinder(0, 0, -0.62, 0.022, 0.022, 0.24, 8, { ...poly, caps: false, rotY: 0 });
-  b.pushTransform(new THREE.Matrix4().makeTranslation(0, 0, -0.66));
-  b.addCylinder(0, 0, 0, 0.009, 0.008, 0.10, 8, { ...gun, caps: false });
-  b.popTransform();
-  b.addCylinder(0, 0, -0.78, 0.013, 0.013, 0.03, 10, gun);   // muzzle device
-  b.addBox(0, 0.038, -0.40, 0.020, 0.010, 0.36, gun);        // rail
-  b.addBox(0, 0.070, -0.34, 0.032, 0.038, 0.055, gun);       // optic
-  b.addBox(0, 0.052, -0.34, 0.026, 0.020, 0.048, gun);
-  b.addBox(0, -0.085, -0.30, 0.028, 0.130, 0.042, {
-    ...poly, tint: [0.85, 0.83, 0.8]
-  });                                                         // magazine
-  b.addBox(0, -0.062, -0.16, 0.030, 0.085, 0.038, poly);      // grip
-  b.addBox(0, -0.042, -0.235, 0.008, 0.006, 0.055, gun);      // trigger guard
-  b.addBox(0, 0.008, -0.075, 0.038, 0.048, 0.11, poly);       // stock
-  b.addCylinder(0, 0.010, -0.13, 0.015, 0.015, 0.06, 8, { ...gun, caps: false });
-  b.addBox(0, -0.030, -0.52, 0.022, 0.055, 0.028, {
-    ...poly, tint: [1.0, 0.92, 0.74]
-  });                                                          // foregrip
-  void variant;
+  const poly = { layer: LAYER.POLYMER, tint: [0.32, 0.34, 0.31], wear: 0.55, uvScale: 10 };
+  const sniper = variant === 3;
+  const tube = (y, start, end, r, mat) => b.addCylinderBetween(
+    new THREE.Vector3(0, y, start), new THREE.Vector3(0, y, end), r, r, 10, mat);
+  b.addBox(0, 0, -0.09, 0.046, 0.068, 0.22, gun);
+  b.addBox(0, -0.026, 0.105, 0.042, 0.076, 0.18, poly);
+  b.addBox(0, -0.06, -0.052, 0.033, 0.09, 0.044, poly);
+  b.addBox(0, -0.086, -0.146, 0.035, 0.148, 0.063, gun);
+  tube(0, -0.18, -0.38, 0.032, poly);
+  tube(0, -0.38, sniper ? -0.71 : -0.47, 0.011, gun);
+  b.addBox(0, 0.043, -0.119, 0.031, 0.024, 0.21, gun);
+  tube(0.075, 0, sniper ? -0.28 : -0.098, 0.027, gun);
+  if (sniper) {
+    tube(0.075, -0.22, -0.28, 0.039, poly);
+    tube(0, -0.57, -0.72, 0.022, poly);
+  }
 }

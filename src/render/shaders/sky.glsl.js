@@ -192,8 +192,8 @@ void main(){
       // feeding it the warm ground-light tint, with a heavy forward-phase
       // gain on top, sent every bright top through the tonemapper into
       // salmon and stained the entire deck with it.
-      float lit = sunTrans * (phase * 1.6 + 0.42) * 0.62 + 0.075;
-      vec3 cloudSun = mix(vec3(1.0), uSunColor, 0.3);
+      float lit = sunTrans * (phase * 1.12 + 0.23) * 0.42 + 0.026;
+      vec3 cloudSun = mix(vec3(.93, .97, 1.0), uSunColor, 0.24);
       vec3 lightCol = cloudSun * uSunIntensity * lit * mix(0.62, 1.0, powder);
       // Sky bounce into the cloud, weighted by height.
       //
@@ -212,7 +212,7 @@ void main(){
   }
 
   // fade the layer out toward the horizon so it never forms a hard band
-  float horizonFade = smoothstep(0.004, 0.09, dir.y);
+  float horizonFade = smoothstep(0.01, 0.24, dir.y);
   float alpha = (1.0 - transmittance) * horizonFade;
   outColor = vec4(scattered * horizonFade, alpha);
 }
@@ -240,7 +240,11 @@ void main(){
   vec4 world = uInvViewProjection * ndc;
   vec3 dir = normalize(world.xyz / world.w - uCameraPos);
 
-  vec3 sky = atmosphere(dir, uSunDirection);
+  // Keep the horizon bright without integrating the atmosphere through
+  // the planet for pixels below the skyline.
+  vec3 sky = atmosphere(normalize(vec3(dir.x, max(0.025,dir.y), dir.z)), uSunDirection);
+  float daylight = smoothstep(0.16, 0.74, uSunDirection.y);
+  sky *= mix(vec3(1.0), vec3(0.42,0.74,1.12), daylight * smoothstep(.015,.46,dir.y));
 
   // sun disk with limb darkening
   float cosAngle = dot(dir, uSunDirection);
@@ -254,10 +258,24 @@ void main(){
   vec4 clouds = texture(uClouds, vUv);
   sky = sky * (1.0 - clouds.a) + clouds.rgb;
 
-  // ground half-space so looking down past the map edge is not black
-  float below = smoothstep(0.02, -0.06, dir.y);
-  vec3 groundCol = vec3(0.30, 0.26, 0.20) * (0.35 + max(uSunDirection.y, 0.0) * 0.9);
-  sky = mix(sky, groundCol, below);
+  // Two ridgelines beyond the district. Sampling on a circle avoids a
+  // longitude seam. Nearer rock retains more contrast through the dust.
+  if(dir.y < .26){
+    vec2 axis = dir.xz / max(.001, length(dir.xz));
+    float light = uSunIntensity * .065;
+    vec3 haze = mix(vec3(.76,.65,.54), vec3(.65,.76,.88), daylight) * light * uSunColor;
+    for(int i=0;i<2;i++){
+      float nearRange = float(i);
+      vec2 q = axis * (4. + nearRange * 2.) + nearRange * 19.;
+      float ridgeY = .023 + .21 * fbm(q, 6, .53) - nearRange * .065;
+      float mask = 1. - smoothstep(ridgeY-.001,ridgeY+.001,dir.y);
+      float strata = fbm(q * 12. + vec2(dir.y * 34.,dir.y * 53.), 3, .53);
+      vec3 rock = mix(vec3(.19,.23,.29), vec3(.57,.43,.32), strata) * light * uSunColor;
+      float aerial = .62 - nearRange * .34 + .26 * smoothstep(0.,.12,ridgeY-dir.y);
+      sky = mix(sky, mix(rock,haze,aerial), mask);
+    }
+    sky = mix(vec3(.28,.24,.18) * light * uSunColor,sky,smoothstep(-.18,.015,dir.y));
+  }
 
   outDirect = vec4(sky, 0.0);
   outAmbient = vec4(0.0, 0.0, 0.0, 1.0);

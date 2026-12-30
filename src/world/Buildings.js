@@ -23,6 +23,9 @@ export const WALL_STYLES = [
   { layer: LAYER.BRICK, tint: [0.96, 0.94, 0.92] }
 ];
 
+const ENTRY_WIDTH = 1.75;
+// Facades are ordered -Z, +X, +Z, -X. Box faces use +X, -X, +Y, -Y, +Z, -Z.
+const OUTER_FACE = [5, 0, 4, 1];
 const DARK = [0.09, 0.085, 0.08];
 const SHUTTER_TINTS = [
   [0.42, 0.46, 0.48], [0.55, 0.42, 0.30], [0.35, 0.40, 0.42],
@@ -38,6 +41,7 @@ class Facade {
     this.normal = normal;
     this.width = width;
     this.height = height;
+    this.opening = null;
   }
 
   point(u, v, d, out) {
@@ -60,9 +64,23 @@ function panel(b, f, u, v, w, h, d, opts) {
   b.addQuad(_p[0], _p[1], _p[2], _p[3], opts);
 }
 
+// Each bay has at most one opening. Filling only its surround leaves
+// the glazing, shutters and recessed woodwork visible from the street.
+function fillBay(b, f, x, y, width, height, opts) {
+  const hole = f.opening;
+  f.opening = null;
+  if (!hole) return panel(b, f, x, y, width, height, 0, opts);
+  const { u, v, w, h } = hole;
+  panel(b, f, x, y, u-x, height, 0, opts);
+  panel(b, f, u+w, y, x+width-u-w, height, 0, opts);
+  panel(b, f, u, y, w, v-y, 0, opts);
+  panel(b, f, u, v+h, w, y+height-v-h, 0, opts);
+}
+
 /** A rectangular hole pushed `depth` into the wall: four reveals plus a back plate. */
 function recess(b, f, u, v, w, h, depth, opts) {
   const { backLayer = LAYER.TILE, backTint = DARK, revealLayer = opts.layer, revealTint = opts.tint, uvScale = 0.6, wear = 0.5 } = opts;
+  f.opening = { u, v, w, h };
   // back plate
   panel(b, f, u, v, w, h, -depth, { layer: backLayer, tint: backTint, wear: 0.7, uvScale: 0.9 });
   // reveals
@@ -70,19 +88,19 @@ function recess(b, f, u, v, w, h, depth, opts) {
   // bottom
   f.point(u, v, 0, _p[0]); f.point(u + w, v, 0, _p[1]);
   f.point(u + w, v, -depth, _p[2]); f.point(u, v, -depth, _p[3]);
-  b.addQuad(_p[3], _p[2], _p[1], _p[0], ro);
+  b.addQuad(_p[0], _p[1], _p[2], _p[3], ro);
   // top
   f.point(u, v + h, 0, _p[0]); f.point(u + w, v + h, 0, _p[1]);
   f.point(u + w, v + h, -depth, _p[2]); f.point(u, v + h, -depth, _p[3]);
-  b.addQuad(_p[0], _p[1], _p[2], _p[3], ro);
+  b.addQuad(_p[3], _p[2], _p[1], _p[0], ro);
   // left
   f.point(u, v, 0, _p[0]); f.point(u, v + h, 0, _p[1]);
   f.point(u, v + h, -depth, _p[2]); f.point(u, v, -depth, _p[3]);
-  b.addQuad(_p[0], _p[1], _p[2], _p[3], ro);
+  b.addQuad(_p[3], _p[2], _p[1], _p[0], ro);
   // right
   f.point(u + w, v, 0, _p[0]); f.point(u + w, v + h, 0, _p[1]);
   f.point(u + w, v + h, -depth, _p[2]); f.point(u + w, v, -depth, _p[3]);
-  b.addQuad(_p[3], _p[2], _p[1], _p[0], ro);
+  b.addQuad(_p[0], _p[1], _p[2], _p[3], ro);
 }
 
 /** Small extruded block sitting on the facade (sill, lintel, AC unit, conduit box). */
@@ -137,9 +155,6 @@ function buildFacade(ctx, f, side) {
   const bayCount = Math.max(1, Math.round(width / bayTarget));
   const bayW = width / bayCount;
 
-  // ---- main wall plane
-  panel(b, f, 0, 0, width, f.height, 0, wallOpts);
-
   // ---- horizontal string course between ground and first floor
   if (rng.bool(0.62)) {
     block(b, f, 0, groundHeight - 0.14, width, 0.16, 0, rng.range(0.05, 0.11), {
@@ -147,9 +162,14 @@ function buildFacade(ctx, f, side) {
     });
   }
 
-  // ---- ground floor bays
+  // The interior shell owns the centre span. Reserve it on every open
+  // facade so selecting entrances later doesn't change the seeded layout.
+  const gap = ctx.enterable ? ENTRY_WIDTH : 0;
+  const split = Math.floor(bayCount / 2);
   for (let i = 0; i < bayCount; i++) {
-    const u0 = i * bayW;
+    const left = i < split;
+    const bayW = gap ? (width-gap) / (2 * (left ? split : bayCount-split)) : width / bayCount;
+    const u0 = !gap || left ? i*bayW : (width+gap)/2 + (i-split)*bayW;
     const roll = rng.next();
     if (roll < 0.26 && ctx.allowDoors) {
       // recessed doorway
@@ -194,6 +214,7 @@ function buildFacade(ctx, f, side) {
         layer: LAYER.CONCRETE, tint: mul(style.tint, rng.range(0.82, 0.95)), wear: 0.85, uvScale: 0.55
       });
     }
+    fillBay(b, f, u0, 0, bayW, groundHeight, wallOpts);
   }
 
   // ---- upper floors
@@ -201,7 +222,10 @@ function buildFacade(ctx, f, side) {
     const base = groundHeight + (fl - 1) * floorHeight;
     for (let i = 0; i < bayCount; i++) {
       const u0 = i * bayW;
-      if (rng.next() > 0.82) continue;   // occasional blank bay
+      if (rng.next() > 0.82) {
+        fillBay(b, f, u0, base, bayW, floorHeight, wallOpts);
+        continue;
+      }
       const ww = bayW * rng.range(0.36, 0.55);
       const wh = rng.range(1.15, 1.55);
       const wu = u0 + (bayW - ww) * 0.5;
@@ -209,6 +233,7 @@ function buildFacade(ctx, f, side) {
       const hasBalcony = rng.bool(0.22) && ww > 0.8;
       windowUnit(ctx, f, wu, wv, ww, wh, side, rng.bool(0.34), hasBalcony);
 
+      fillBay(b, f, u0, base, bayW, floorHeight, wallOpts);
       if (hasBalcony) {
         balcony(ctx, f, wu - 0.35, base + 0.72, ww + 0.7, side);
       }
@@ -361,27 +386,24 @@ export function generateBuilding(opts) {
   const style = opts.style ?? rng.pick(WALL_STYLES);
   const wear = rng.range(0.35, 0.85);
 
+  const enterable = hollow && w > 6.0 && d > 6.0;
   const ctx = {
+    enterable,
     builder: detail, rng, style, floors, floorHeight, groundHeight, wear,
     allowDoors: true, allowShops: true,
     doorways: [], balconies: []
   };
 
-  const enterable = hollow && w > 6.0 && d > 6.0;
-
-  if (enterable) {
-    // Upper mass only; the ground floor becomes a real walkable shell.
-    const upperH = height - groundHeight;
-    builder.addBox(cx, groundHeight + upperH * 0.5, cz, w, upperH, d, {
-      layer: style.layer, tint: style.tint, wear, uvScale: 0.42,
-      collide: true, surface: SURFACE.PLASTER
-    });
-  } else {
-    builder.addBox(cx, height * 0.5, cz, w, height, d, {
-      layer: style.layer, tint: style.tint, wear, uvScale: 0.42,
-      collide: true, surface: SURFACE.PLASTER
-    });
-  }
+  // Keep the solid collision hull, but let detailed bays supply the
+  // visible street faces. A solid outer quad would bury every recess.
+  const bottom = enterable ? groundHeight : 0;
+  const massHeight = height - bottom;
+  const mid = bottom + massHeight / 2;
+  builder.addBox(cx, mid, cz, w, massHeight, d, {
+    layer: style.layer, tint: style.tint, wear, uvScale: .42,
+    skipFaces: OUTER_FACE.filter((_, side) => openSides[side])
+  });
+  builder.addCollisionBox(cx, mid, cz, w, massHeight, d, SURFACE.PLASTER);
 
   // ---- roof deck slightly inset, then parapet ring
   const roofTint = [0.86, 0.84, 0.80];
@@ -406,11 +428,13 @@ export function generateBuilding(opts) {
     { n: new THREE.Vector3(-1, 0, 0), o: new THREE.Vector3(x0, 0, z0), r: new THREE.Vector3(0, 0, 1), len: d }
   ];
   const up = new THREE.Vector3(0, 1, 0);
+  const facades = [];
   for (let s = 0; s < 4; s++) {
     if (!openSides[s]) continue;
     const side = sides[s];
-    const origin = side.o.clone().addScaledVector(side.n, 0.012);
+    const origin = side.o;
     const f = new Facade(origin, side.r, up, side.n, side.len, height);
+    facades[s] = f;
     buildFacade(ctx, f, s);
   }
 
@@ -479,7 +503,7 @@ export function generateBuilding(opts) {
   // ---- walkable ground floor for the buildings flagged as enterable
   let interior = null;
   if (enterable) {
-    interior = buildInteriorShell({ builder, detail, rng, x0, z0, x1, z1, groundHeight, openSides, style, wear });
+    interior = buildInteriorShell({ builder, detail, rng, x0, z0, x1, z1, groundHeight, openSides, style, wear, facades });
   }
 
   return {
@@ -493,7 +517,7 @@ export function generateBuilding(opts) {
  * doorways, a tiled floor, and a little dressing so the room reads as a real
  * space when you glance through the opening.
  */
-function buildInteriorShell({ builder, detail, rng, x0, z0, x1, z1, groundHeight, openSides, style, wear }) {
+function buildInteriorShell({ builder, detail, rng, x0, z0, x1, z1, groundHeight, openSides, style, wear, facades }) {
   const T = 0.44;                    // wall thickness
   const ix0 = x0 + T, ix1 = x1 - T, iz0 = z0 + T, iz1 = z1 - T;
   const cx = (x0 + x1) * 0.5, cz = (z0 + z1) * 0.5;
@@ -528,12 +552,15 @@ function buildInteriorShell({ builder, detail, rng, x0, z0, x1, z1, groundHeight
 
   for (const wdef of walls) {
     const span = wdef.axis === 'x' ? wdef.sx : wdef.sz;
+    const facade = facades[wdef.side];
+    const wall = facade ? { ...outerOpts, skipFaces: [OUTER_FACE[wdef.side]] } : outerOpts;
     if (!openingSides.has(wdef.side) || span < 4.0) {
-      detail.addBox(wdef.px, ceil * 0.5, wdef.pz, wdef.sx, ceil, wdef.sz, outerOpts);
+      detail.addBox(wdef.px, ceil * 0.5, wdef.pz, wdef.sx, ceil, wdef.sz, wall);
+      if (facade) panel(detail, facade, (facade.width-ENTRY_WIDTH)/2, 0, ENTRY_WIDTH, ceil, 0, outerOpts);
       builder.addCollisionBox(wdef.px, ceil * 0.5, wdef.pz, wdef.sx, ceil, wdef.sz, SURFACE.PLASTER);
       continue;
     }
-    const gap = 1.75;
+    const gap = ENTRY_WIDTH;
     const seg = (span - gap) * 0.5;
     for (const sign of [-1, 1]) {
       const off = sign * (gap * 0.5 + seg * 0.5);
@@ -541,7 +568,7 @@ function buildInteriorShell({ builder, detail, rng, x0, z0, x1, z1, groundHeight
       const pz = wdef.axis === 'x' ? wdef.pz : wdef.pz + off;
       const sx = wdef.axis === 'x' ? seg : wdef.sx;
       const sz = wdef.axis === 'x' ? wdef.sz : seg;
-      detail.addBox(px, ceil * 0.5, pz, sx, ceil, sz, outerOpts);
+      detail.addBox(px, ceil * 0.5, pz, sx, ceil, sz, wall);
       builder.addCollisionBox(px, ceil * 0.5, pz, sx, ceil, sz, SURFACE.PLASTER);
     }
     const headerH = ceil - 2.25;
@@ -549,15 +576,15 @@ function buildInteriorShell({ builder, detail, rng, x0, z0, x1, z1, groundHeight
     const hd = wdef.axis === 'x' ? wdef.sz : gap;
     detail.addBox(wdef.px, ceil - headerH * 0.5, wdef.pz, hw, headerH, hd, outerOpts);
     builder.addCollisionBox(wdef.px, ceil - headerH * 0.5, wdef.pz, hw, headerH, hd, SURFACE.PLASTER);
+    const trim = { layer: LAYER.METAL_PAINTED, tint: [1.5, .66, .24], wear, uvScale: 1.4 };
+    const u = (facade.width-gap)/2;
+    block(detail, facade, u-.1, 2.25, gap+.2, .16, 0, .12, trim);
+    for (const jamb of [u-.1,u+gap]) block(detail, facade, jamb, 0, .1, 2.25, 0, .09, trim);
     entrances.push({ x: wdef.px, z: wdef.pz, side: wdef.side });
   }
 
-  // inner wall faces so the room does not show the outside texture inward
-  const innerOpts = { layer: LAYER.PLASTER_WHITE, tint: [0.70, 0.68, 0.64], wear: 0.9, uvScale: 0.6 };
-  detail.addBox(cx, ceil * 0.5, iz0 + 0.02, iw, ceil, 0.04, innerOpts);
-  detail.addBox(cx, ceil * 0.5, iz1 - 0.02, iw, ceil, 0.04, innerOpts);
-  detail.addBox(ix0 + 0.02, ceil * 0.5, cz, 0.04, ceil, id, innerOpts);
-  detail.addBox(ix1 - 0.02, ceil * 0.5, cz, 0.04, ceil, id, innerOpts);
+  // The segmented shell already has interior faces. A second, continuous
+  // lining here would hide the doorways from inside the room.
   detail.addBox(cx, ceil - 0.03, cz, iw, 0.06, id, {
     layer: LAYER.CONCRETE, tint: [0.5, 0.49, 0.47], wear: 0.85, uvScale: 0.6
   });

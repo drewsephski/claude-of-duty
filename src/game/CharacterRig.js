@@ -34,7 +34,7 @@ const BONE_JOINTS = [
 
 const SHOULDER_X = 0.185;
 const HIP_X = 0.105;
-const STANCE_HEIGHT = { stand: 0.94, crouch: 0.60, prone: 0.30 };
+const STANCE_HEIGHT = { stand: 0.865, crouch: 0.60, prone: 0.30 };
 
 /** Two-bone IK: place `mid` so the chain root→mid→end has the given lengths. */
 function solveIK(root, end, l1, l2, poleDir, out) {
@@ -81,6 +81,7 @@ export class CharacterRig {
     this.lean = 0;
     this.leanSide = 0;
     this.bobY = 0;
+    this.breathPhase = 0;
     this.torsoTwist = 0;
     this.aimBlend = 1;      // 1 = weapon up at the shoulder, 0 = lowered
     this.fireKick = 0;
@@ -98,6 +99,7 @@ export class CharacterRig {
 
   /**
    * @param dt          seconds
+   * @param {object} opts
    * @param opts.velocity   world-space planar velocity
    * @param opts.yaw        facing yaw (radians, 0 = -Z)
    * @param opts.pitch      aim pitch
@@ -107,6 +109,7 @@ export class CharacterRig {
   update(dt, opts) {
     const vel = opts.velocity;
     const planar = Math.hypot(vel.x, vel.z);
+    _travel.set(vel.x, 0, vel.z);
     this.speed = damp(this.speed, planar, 12, dt);
     this.yaw = opts.yaw;
     this.pitch = damp(this.pitch, opts.pitch, 16, dt);
@@ -132,6 +135,7 @@ export class CharacterRig {
     this.fireKick = Math.max(0, this.fireKick - dt * 7);
     this.hitLean.multiplyScalar(Math.max(0, 1 - dt * 5));
 
+    this.fallen = false;
     this._solvePose(dt);
     this._buildMatrices();
   }
@@ -157,7 +161,9 @@ export class CharacterRig {
     this.bobY = damp(this.bobY, bounce, 20, dt);
 
     // ------------------------------------------------------------- torso
-    const hipY = this.root.y + this.stanceHeight + this.bobY - this.fireKick * 0.012;
+    this.breathPhase += dt * 2.8;
+    const breathing = Math.sin(this.breathPhase);
+    const hipY = this.root.y + this.stanceHeight + this.bobY + breathing * 0.004 - this.fireKick * 0.012;
     _pelvis.copy(this.root)
       .addScaledVector(right, sway)
       .setY(hipY);
@@ -165,7 +171,7 @@ export class CharacterRig {
 
     // Chest sits above the pelvis, leaning with acceleration and counter-
     // rotating against the stride so the shoulders swing opposite the hips.
-    const twistTarget = -Math.sin(cycle) * 0.20 * this.strideScale;
+    const twistTarget = -Math.sin(cycle) * 0.20 * this.strideScale + this.aimBlend * 0.18;
     this.torsoTwist = damp(this.torsoTwist, twistTarget, 12, dt);
     const spineLen = BONE_LENGTH[BONE.PELVIS];
     _chest.copy(_pelvis)
@@ -199,7 +205,10 @@ export class CharacterRig {
     // ------------------------------------------------------------- legs
     const legLen = BONE_LENGTH[BONE.THIGH_L];
     const shinLen = BONE_LENGTH[BONE.SHIN_L];
-    const strideDist = 0.46 * this.strideScale;
+    // Follow the travel vector when sidestepping and backing up.
+    const strideDist = 0.35 * this.strideScale;
+    if (_travel.lengthSq() < 0.01) _travel.copy(fwd);
+    else _travel.normalize();
     const lift = 0.20 * this.strideScale;
 
     for (let s = 0; s < 2; s++) {
@@ -219,14 +228,14 @@ export class CharacterRig {
       const groundY = s === 0 ? this.groundL : this.groundR;
       _footTarget.copy(this.root)
         .addScaledVector(right, sign * HIP_X * 0.92)
-        .addScaledVector(fwd, swing * strideDist)
+        .addScaledVector(_travel, swing * strideDist)
         .setY(Math.max(groundY, this.root.y - 0.15) + height + 0.045);
 
       // Idle stance widens and settles slightly instead of standing rigid.
       if (this.strideScale < 0.02) {
         _footTarget.copy(this.root)
-          .addScaledVector(right, sign * HIP_X * (1.15 + (1 - this.stanceHeight) * 0.4))
-          .addScaledVector(fwd, sign * 0.045)
+          .addScaledVector(right, sign * HIP_X * (1.58 + (1 - this.stanceHeight) * 0.4))
+          .addScaledVector(fwd, sign * -0.13)
           .setY(groundY + 0.045);
       }
 
@@ -243,12 +252,12 @@ export class CharacterRig {
     const aimed = this.aimBlend;
     const gunLocal = _gunPos.copy(shoulderMid)
       .addScaledVector(right, THREE.MathUtils.lerp(0.16, 0.035, aimed))
-      .addScaledVector(up, THREE.MathUtils.lerp(-0.16, -0.055, aimed))
+      .addScaledVector(up, THREE.MathUtils.lerp(-0.16, 0.008, aimed))
       .addScaledVector(fwd, THREE.MathUtils.lerp(0.14, 0.22, aimed) - this.fireKick * 0.05);
 
     // Weapon orientation: yaw with the body, pitch with the aim, plus a small
     // muzzle rise from recoil.
-    const gunPitch = this.pitch * THREE.MathUtils.lerp(0.55, 1.0, aimed) - this.fireKick * 0.18;
+    const gunPitch = this.pitch * THREE.MathUtils.lerp(0.55, 1.0, aimed) + this.fireKick * 0.18;
     _aimDir.copy(fwd).multiplyScalar(Math.cos(gunPitch)).addScaledVector(up, Math.sin(gunPitch)).normalize();
     this._aimDir.copy(_aimDir);
 
@@ -277,6 +286,7 @@ export class CharacterRig {
 
   /** Rebuild the pose straight from ragdoll particle positions. */
   setFromRagdoll(ragdoll) {
+    this.fallen = true;
     const p = ragdoll.pos;
     for (let i = 0; i < JOINT_COUNT; i++) {
       this.joints[i].set(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]);
@@ -285,7 +295,7 @@ export class CharacterRig {
     _d.subVectors(this.joints[RD.HAND_R], this.joints[RD.ELBOW_R]);
     if (_d.lengthSq() < 1e-8) _d.set(0, -1, 0);
     _d.normalize();
-    _gunRight.set(_d.z, 0, -_d.x);
+    _gunRight.set(-_d.z, 0, _d.x);
     if (_gunRight.lengthSq() < 1e-6) _gunRight.set(1, 0, 0);
     _gunRight.normalize();
     _gunUp.crossVectors(_gunRight, _d).normalize();
@@ -308,11 +318,20 @@ export class CharacterRig {
 
     const refFwd = _refFwd.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
 
+    // Once the body tips over, derive roll from the shoulder and hip lines.
+    // The standing yaw alone becomes singular on a face-down landing.
+    _shoulders.subVectors(J[RD.SHOULDER_R], J[RD.SHOULDER_L]).normalize();
+    _hips.subVectors(J[RD.HIP_R], J[RD.HIP_L]).normalize();
     for (let k = 0; k < BONE_JOINTS.length; k++) {
       const [bone, from, to] = BONE_JOINTS[k];
       _boneDir.subVectors(J[to], J[from]);
       if (_boneDir.lengthSq() < 1e-10) _boneDir.set(0, 1, 0); else _boneDir.normalize();
-      _basisX.crossVectors(refFwd, _boneDir);
+      if (bone <= BONE.HEAD) {
+        const axis = bone === BONE.PELVIS ? _hips : _shoulders;
+        _basisX.copy(axis).addScaledVector(_boneDir, -axis.dot(_boneDir));
+      } else {
+        _basisX.crossVectors(refFwd, _boneDir);
+      }
       if (_basisX.lengthSq() < 1e-8) _basisX.crossVectors(_up.set(0, 1, 0), _boneDir);
       if (_basisX.lengthSq() < 1e-8) _basisX.set(1, 0, 0);
       _basisX.normalize();
@@ -324,8 +343,12 @@ export class CharacterRig {
     // Hands and feet inherit their parent's frame with the joint as origin.
     _copyFrame(this.matrices[BONE.HAND_L], this.matrices[BONE.FOREARM_L], J[RD.HAND_L]);
     _copyFrame(this.matrices[BONE.HAND_R], this.matrices[BONE.FOREARM_R], J[RD.HAND_R]);
-    _copyFrame(this.matrices[BONE.FOOT_L], this.matrices[BONE.SHIN_L], J[RD.FOOT_L]);
-    _copyFrame(this.matrices[BONE.FOOT_R], this.matrices[BONE.SHIN_R], J[RD.FOOT_R]);
+    for (const [foot, shin, joint] of FEET) {
+      const frame = this.matrices[foot];
+      if (this.fallen) frame.multiplyMatrices(this.matrices[shin], _upright);
+      else frame.makeRotationY(this.yaw);
+      frame.setPosition(J[joint]);
+    }
     this.matrices[BONE.WEAPON].copy(this._weapon);
   }
 
@@ -350,6 +373,11 @@ function _copyFrame(out, parent, position) {
   out.setPosition(position);
 }
 
+const FEET = [[BONE.FOOT_L, BONE.SHIN_L, RD.FOOT_L], [BONE.FOOT_R, BONE.SHIN_R, RD.FOOT_R]];
+const _upright = new THREE.Matrix4().makeRotationZ(Math.PI);
+const _travel = new THREE.Vector3();
+const _shoulders = new THREE.Vector3();
+const _hips = new THREE.Vector3();
 const _d = new THREE.Vector3();
 const _pole = new THREE.Vector3();
 const _tmpEnd = new THREE.Vector3();

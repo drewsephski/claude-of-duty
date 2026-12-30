@@ -2,10 +2,14 @@
 
 **[Play now](https://claude-of-duty-ivory.vercel.app/)**
 
-A browser-native first-person tactical shooter. One map, one match, no server:
-you against a squad holding a sunlit North African market district. No friendly
-side and no team score — one tally, yours, against procedurally animated AI that
-keeps redeploying.
+A browser-native tactical shooter set in a North African market district.
+Play solo against procedurally animated opponents in two modes.
+
+- **Street Battle** pits you against six opponents across the market. First to
+  30 kills wins, with a ten-minute limit.
+- **Sniper Towers** puts you above the rooftops with a 6× scope. Three marksmen
+  change positions between shots. When a scope flashes, hold `C` to duck behind
+  the wall. First to 12 kills wins, with a five-minute limit.
 
 Everything you see is generated at runtime. There is no `.glb`, no `.hdr`, no
 `.png`, and no `.wav` anywhere in the repository. The map, its materials, the
@@ -33,10 +37,30 @@ It writes `test-results/performance.json` with frame-time percentiles.
 
 ## Controls
 
-`W A S D` move · `Shift` sprint · `Ctrl` or `C` crouch · `C` slide · `Space` jump ·
-`Q` / `E` peek left and right · **Left mouse** fire · **Right mouse** aim ·
+On the start screen, press `M` to switch modes, `I` to cycle inputs and
+`Enter` to deploy. In Street Battle select a carbine, sniper rifle, SMG,
+automatic pistol or shotgun with `1`–`5`. Sniper Towers equips the sniper
+rifle and keeps your street choice for later.
+
+| Input | Look | Fire | Aim |
+| --- | --- | --- | --- |
+| Mouse (default) | Mouse | Left button | Hold right button |
+| Trackpad | Trackpad or arrow keys | `X` | Tap `Z` to toggle |
+| Keyboard | Arrow keys | `X` | Tap `Z` to toggle |
+
+Your input choice is saved. Keyboard mode works without pointer lock.
+Tap an arrow for a small correction or hold it to turn faster. Custom key
+bindings take priority over the laptop shortcuts.
+
+`W A S D` move · `Shift` sprint · `C` crouch or slide · `Space` jump ·
+`Q` / `E` peek left and right ·
 `B` grenade · `R` reload · `V` fire mode · `F` inspect · `Tab` scoreboard ·
 `Esc` pause · `` ` `` cycle render debug views.
+
+Red diamonds mark the last place an enemy fired. Every three kills in one
+life trigger 12 seconds of recon, with fresh positions every two seconds.
+Hold `Tab` to check accuracy, headshots and your best streak. A fresh trigger
+press interrupts a reload while the old magazine is still in and has ammo.
 
 Peeking slides the head — and with it the muzzle — off the body so you can
 clear a corner without walking your hitbox into the open. It stops short of
@@ -49,7 +73,7 @@ your mind. It needs pace behind it — from a standstill `C` is only a crouch �
 but the bar sits just under walking speed, so a run down a street full of stalls
 that never reaches full sprint still slides.
 
-`B` pulls a grenade. Hold **left mouse** to wind up — the meter under the
+`B` pulls a grenade. Hold fire to wind up — the meter under the
 crosshair is throw distance — and release to throw. The rifle comes back on its
 own afterwards. `B` again puts the grenade away at no cost.
 
@@ -58,14 +82,14 @@ long throw arrives with less of it left; cooking one too long is your problem.
 Blast damage falls off with distance and stops at walls, so cover works against
 explosives the way it works against bullets.
 
-Dying redeploys you somewhere else entirely: candidates are drawn from the open
-parts of the navmesh — never inside a building — and rejected if an enemy can
+In Street Battle you redeploy at a new location. The game samples the open
+parts of the navmesh and rejects locations where an enemy can
 already see the spot, so no two lives start in the same doorway and none start
 in front of a muzzle. `Space` skips the remaining wait. The opposition
 redeploys the same way, so clearing the street buys you time rather than
 ending the match.
 
-All bindings are remappable in Settings.
+Remap the main controls in Settings.
 
 ## Constraints this build holds to
 
@@ -148,7 +172,11 @@ tracks how enclosed the shooter is. Impacts are per-material. Footsteps, cloth,
 handling, and UI are all synthesised. Everything is positioned with
 `PannerNode` and occlusion-tested against the BVH.
 
-### Weapon — `src/weapons`
+### Weapons — `src/weapons`
+
+`Arsenal.js` defines magazine capacity, fire rate, recoil, spread, range and
+handling for each weapon. The shotgun traces nine pellets per shell. The
+start screen renders its previews from the same geometry used in play.
 
 The carbine is built from primitives with real landmarks: bore line, ejection
 port, sight window, muzzle. It is animated by springs rather than clips —

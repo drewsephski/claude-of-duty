@@ -68,7 +68,11 @@ export class Combat {
     this.scene = new THREE.Scene();
     this.scene.add(this.casings.mesh, this.mags.mesh, this.grenadeBatch.mesh);
     this.transparentScene = new THREE.Scene();
-    this.transparentScene.add(this.decals.mesh, this.particles.mesh);
+    // Draw surface marks against the intact world depth before the viewmodel
+    // clears it. Otherwise a pool shows through the body lying on top of it.
+    this.decals.mesh.userData.noShadow = true;
+    world.scene.add(this.decals.mesh);
+    this.transparentScene.add(this.particles.mesh);
 
     this.tracers = [];
     this.lights = [];
@@ -144,13 +148,13 @@ export class Combat {
 
         const killed = charHit.character.applyDamage(applied, {
           source: shot.owner, point: _point, direction: dir, zone: charHit.zone,
-          impulse: 9.5 * energy, part: charHit.part
+          impulse: (spec.zoom ? 6.2 : spec.pellets > 1 ? 4.8 : 3.25) * energy, part: charHit.part
         });
 
-        this._bloodImpact(_point, dir, charHit.zone);
+        this._bloodImpact(_point, dir, charHit.zone, killed);
         this.audio?.playFleshImpact(_point, charHit.zone);
         if (shot.firstPerson) {
-          this.onHitConfirm?.({ zone: charHit.zone, damage: applied, killed, position: _point.clone() });
+          this.onHitConfirm?.({ target: charHit.character.id, zone: charHit.zone, damage: applied, killed, position: _point.clone() });
         }
         if (killed) this.onKill?.(shot.owner, charHit.character, charHit.zone);
 
@@ -281,7 +285,7 @@ export class Combat {
   _raycastCharacters(origin, dir, maxDist, exclude) {
     let best = null;
     for (const c of this.characters) {
-      if (!c.alive || c === exclude || c.hitboxes === undefined) continue;
+      if (!c.alive || c === exclude || c.spawnProtected || c.hitboxes === undefined) continue;
       if (c.boundsRadius !== undefined) {
         // Quick reject against the bounding sphere before touching the parts.
         // Against `boundsCenter`, not `position`: the latter is the root, on
@@ -470,13 +474,13 @@ export class Combat {
    * round's line. Each is a different size, lifetime and drag; the colour is
    * jittered per particle because a uniform red is the other half of the tell.
    */
-  _bloodImpact(point, dir, zone) {
+  _bloodImpact(point, dir, zone, killed) {
     const density = this.quality.particleDensity;
     const head = zone === 'head';
-    const force = head ? 1.55 : zone === 'limb' ? 0.72 : 1.0;
+    const force = (head ? 1.55 : zone === 'limb' ? 0.72 : 1.0) * (killed ? 1.3 : 1);
 
     // --- atomised mist: the part that reads at distance, and it hangs
-    const mist = Math.round((head ? 9 : 5) * density);
+    const mist = Math.round((killed ? 15 : head ? 9 : 5) * density);
     for (let i = 0; i < mist; i++) {
       _v.copy(dir).multiplyScalar((0.8 + this.rng.next() * 2.2) * force);
       _v.x += (this.rng.next() - 0.5) * 1.5;
@@ -486,7 +490,7 @@ export class Combat {
       this.particles.spawn({
         position: point, velocity: _v, kind: PKIND.BLOOD,
         size: (0.045 + this.rng.next() * 0.09) * force,
-        color: [0.42 * k, 0.055 * k, 0.04 * k],
+        color: [0.36 * k, 0.014 * k, 0.009 * k],
         alpha: 0.30 + this.rng.next() * 0.22,
         life: 0.55 + this.rng.next() * 0.7,
         drag: 5.2, gravity: 1.1, growth: 3.2, fade: 1
@@ -497,9 +501,10 @@ export class Combat {
     // Budgeted, not maximal. Tripling the particle count per hit is visible
     // in a frame profile long before it is visible on screen: the perf test
     // caught it, and the extra droplets bought almost nothing over these.
-    const drops = Math.round((head ? 11 : 7) * density);
+    const drops = Math.round((killed ? 24 : head ? 11 : 7) * density);
     for (let i = 0; i < drops; i++) {
       _v.copy(dir).multiplyScalar((2.2 + this.rng.next() * 5.0) * force);
+      if (i % 3 === 0) _v.multiplyScalar(-0.45);
       _v.x += (this.rng.next() - 0.5) * 3.0;
       _v.y += (this.rng.next() - 0.5) * 2.4 + 0.9;
       _v.z += (this.rng.next() - 0.5) * 3.0;
@@ -643,7 +648,7 @@ export class Combat {
    * fuse runs out, so it bounces off walls and rolls down steps like anything
    * else the physics owns, and a badly judged throw comes back at you.
    */
-  throwGrenade({ position, velocity, owner, team, spin }) {
+  throwGrenade({ position, velocity, owner, team, spin = null }) {
     const body = this.rigid.spawnOrRecycle();
     if (!body) return null;
     body.setBox(0.031, 0.040, 0.031, 0.4);
@@ -741,6 +746,14 @@ export class Combat {
   update(dt, time, camera) {
     this.particles.update(dt, time);
     this.decals.update(dt);
+    for (const body of this.characters) {
+      if (body.alive || !body.ragdoll || body.bledOut || body.deathTime < 1.05) continue;
+      const chest = body.rig.joints[RD.CHEST];
+      const ground = this.bvh.raycast(chest, _down, 0.42, _exitHit);
+      if (!ground.hit || ground.normal.y < 0.7) continue;
+      body.bledOut = true;
+      this.decals.add(ground.point, ground.normal, DECAL.POOL, 1.42, { seed: this.rng.next(), life: 45 });
+    }
 
     // tracers advance along their polyline at the round's real speed
     for (let i = this.tracers.length - 1; i >= 0; i--) {
@@ -826,6 +839,7 @@ export class Combat {
 
   dispose() {
     this.particles.dispose();
+    this.decals.mesh.removeFromParent();
     this.decals.dispose();
     this.casings.dispose();
     this.mags.dispose();

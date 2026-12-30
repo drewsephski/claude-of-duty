@@ -125,31 +125,7 @@ export class ClothSystem {
           index.push(a, a + 2, a + 3, a, a + 3, a + 1);
         }
       } else if (def.type === 'palm') {
-        for (let f = 0; f < def.fronds; f++) {
-          const a = (f / def.fronds) * Math.PI * 2 + def.seed * 6.28;
-          const droop = 0.35 + ((f * 13) % 7) / 7 * 0.5;
-          const L = def.length * (0.75 + ((f * 5) % 4) / 4 * 0.5);
-          const segs = 4;
-          const start = vCount;
-          const dirX = Math.cos(a), dirZ = Math.sin(a);
-          for (let s = 0; s <= segs; s++) {
-            const t0 = s / segs;
-            const r = t0 * L;
-            const y = def.center.y + 0.15 - droop * t0 * t0 * L * 0.55;
-            const halfW = (0.16 + 0.10 * Math.sin(t0 * Math.PI)) * (1 - t0 * 0.55);
-            const px = def.center.x + dirX * r;
-            const pz = def.center.z + dirZ * r;
-            const sx = -dirZ, sz = dirX;
-            pushVert(px - sx * halfW, y, pz - sz * halfW, 0, 1, 0, t0 * 2, 0, LAYER.FABRIC, def.tint, 0.8,
-              def.phase + f * 0.9, t0 * t0 * def.amplitude * 14, sx * 0.4, 1, sz * 0.4);
-            pushVert(px + sx * halfW, y, pz + sz * halfW, 0, 1, 0, t0 * 2, 1, LAYER.FABRIC, def.tint, 0.8,
-              def.phase + f * 0.9 + 0.2, t0 * t0 * def.amplitude * 14, sx * 0.4, 1, sz * 0.4);
-          }
-          for (let s = 0; s < segs; s++) {
-            const v0 = start + s * 2;
-            index.push(v0, v0 + 2, v0 + 3, v0, v0 + 3, v0 + 1);
-          }
-        }
+        buildCrown(def, pushVert, index);
       }
     }
 
@@ -394,4 +370,38 @@ export class CableSystem {
   }
 
   dispose() { this.geometry.dispose(); }
+}
+
+// Arched ribs with individual, wind-driven leaflets. Stagger upper and
+// lower crowns without consuming the generator's random stream.
+function buildCrown(def, push, index) {
+  const { center, length, seed, amplitude } = def;
+  for (let f = 0; f < def.fronds * 2; f++) {
+    const angle = f * 2.39996 + seed * 6.28;
+    const x = Math.cos(angle), z = Math.sin(angle);
+    const lift = (f % 5) * .18;
+    const span = length * (1.14 - lift * .55);
+    const tint = [.13 + lift * .18, .29 + lift * .29, .066 + lift * .08];
+    const leaf = (t, side, reach, u) => {
+      const r = t * span + Math.abs(side) * .32;
+      const y = length * t * (.86 + lift - 1.29 * t) - reach;
+      return push(center.x + x*r - z*side, center.y + y, center.z + z*r + x*side,
+        x*.55, .84, z*.55, t, u, LAYER.GEAR_CLOTH, tint, .2,
+        def.phase + f*.9, t*t*amplitude*24, -z, 1, x);
+    };
+    let left = leaf(0, -.035, 0, 0), right = leaf(0, .035, 0, 1);
+    for (let j = 1; j <= 15; j++) {
+      const t = j / 15, w = .035 - t*.03;
+      const nextL = leaf(t, -w, 0, 0), nextR = leaf(t, w, 0, 1);
+      index.push(left, right, nextL, right, nextR, nextL);
+      const size = Math.sin(t * Math.PI) ** .6 * (.31 + .07 * Math.sin(f*7+j*8));
+      if (j > 1) {
+        const tipL = leaf(t, -size, size*.68, .5);
+        const tipR = leaf(t, size, size*.86, .5);
+        index.push(left, nextL, tipL, right, tipR, nextR);
+      }
+      left = nextL;
+      right = nextR;
+    }
+  }
 }

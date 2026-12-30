@@ -1,0 +1,176 @@
+#menu.starting {
+  background: linear-gradient(90deg, #080c10eb 0%, #11151994 43%, #271d1340 78%, #19151177),
+    linear-gradient(0deg, #080b0eff 1%, #0b1016eb 24%, #16171720 75%, #080c10dc);
+  backdrop-filter: blur(4px) saturate(.78);
+}
+#menu.starting.show { display: block; }
+.starting .menu-inner, #menu:not(.starting) .loadout { display: none; }
+.loadout {
+  --orange: #ff743e; --fine: #f5ebe538; --light: #f7f4ee;
+  color: var(--light); margin: auto; max-width: 1680px; height: 100%; min-height: 645px;
+  padding: 0 5vw; display: grid; grid-template-rows: 11% 1fr auto 17%;
+  font-family: var(--sans); text-transform: uppercase;
+}
+.loadout button {
+  text-transform: inherit; font: inherit; color: inherit; background: transparent;
+  cursor: pointer; border: none; transition: background .18s, color .18s, border-color .18s;
+}
+
+.loadout :where(header, footer, h2, .device, header button, .deploy, .guide, .identity) {
+  display: flex; align-items: center;
+}
+.loadout header { border-bottom: 1px solid var(--fine); gap: clamp(16px, 2.5vw, 46px); }
+.loadout .model, .loadout .deploy, .loadout .missions b {
+  font-family: Impact, 'Arial Narrow', 'Avenir Next Condensed', var(--sans);
+  font-weight: 900; line-height: 1; letter-spacing: .015em;
+}
+.loadout h1 { margin-right: auto; width: clamp(202px, 24vw, 380px); }
+.loadout h1 span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+.wordmark { display: block; width: 100%; }
+.loadout header button { gap: 9px; min-height: 40px; font-size: 13px; font-weight: 650; letter-spacing: .055em; }
+.loadout header button:hover { color: var(--orange); }
+.loadout button svg { width: 21px; flex: none; }
+.match-options { display: flex; gap: 12px; }
+.match-options label {
+  display: grid; grid-template-columns: auto auto; align-items: center; gap: 8px;
+  color: #cccac6; font: 11px var(--mono); letter-spacing: .07em;
+}
+.match-options select {
+  color: white; font: 600 14px var(--sans); text-transform: capitalize;
+  padding: 8px; cursor: pointer; border: 1px solid var(--fine); background: #1013179e;
+}
+.match-options select:hover { border-color: var(--orange); }
+.loadout kbd {
+  border: 1px solid #ffffff52; border-radius: 3px; padding: 3px 6px; color: #eee9df;
+  font: 11px var(--mono); letter-spacing: .04em; text-transform: uppercase;
+}
+.briefing { display: grid; grid-template-columns: 34% 1fr; gap: 6%; min-height: 0; }
+.missions { align-self: center; }
+.loadout h2, .loadout small, .caliber, .stats, .restriction {
+  font: 600 11px var(--mono); letter-spacing: .15em; color: #dedbd2;
+}
+.loadout h2 { gap: 12px; margin-bottom: 14px; }
+.loadout .missions button, .loadout .guns button {
+  position: relative; border: 1px solid var(--fine);
+  background: linear-gradient(125deg,#24292dc9,#171a1d85);
+}
+.loadout .missions button {
+  display: flex; gap: 18px; text-align: left; width: 100%; padding: clamp(13px,2.4vh,30px) 1.55vw;
+  margin-top: 9px; align-items: center;
+}
+.loadout .missions svg { width: clamp(26px, 3vw, 50px); }
+.missions b { font-size: clamp(20px, 2vw, 36px); display: block; }
+.missions small { display: block; font-size: 10px; margin-top: 8px; }
+.description { display: block; font-size: clamp(12px, 1vw, 16px); line-height: 1.45; margin-top: 8px; color: #d5d5d3; text-transform: none; }
+.loadout :is(.missions,.guns) button:hover:enabled { background-color: #ffffff36; border-color: #fff9; }
+.loadout :is(.missions,.guns) button[aria-pressed=true] {
+  background: linear-gradient(110deg, #a74722a6, #402b22cc); border-color: var(--orange);
+  box-shadow: inset 3px 0 var(--orange);
+}
+.loadout button[aria-pressed=true] :is(svg,small) { color: #ff9566; }
+.loadout :is(.missions,.guns) button[aria-pressed=true]::after {
+  content: ''; position: absolute; right: 0; top: 0; border: 7px solid transparent;
+  border-top-color: var(--orange); border-right-color: var(--orange);
+}
+.showcase { position: relative; min-height: 0; }
+.identity { gap: 14px; position: absolute; top: 8%; }
+.model { font-size: clamp(34px,4vw,68px); }
+.caliber { border-left: 1px solid var(--fine); padding-left: 14px; }
+.photo { position: absolute; inset: 11% 0 18%; pointer-events: none; }
+.photo canvas {
+  width: 100%; height: 100%; object-fit: contain; transform: rotate(-7deg) scaleY(-1);
+  filter: drop-shadow(0 -18px 12px #0009); animation: ready .32s ease-out;
+}
+@keyframes ready { from { opacity: .15; translate: 18px 6px; } }
+.stats { position: absolute; bottom: 8%; display: grid; grid-template-columns: repeat(4,1fr); width: 100%; font-size: 10px; }
+.stats div { border-left: 1px solid var(--fine); padding-left: 1.4vw; }
+.stats strong { display: block; color: white; font: 680 clamp(16px,1.6vw,27px) var(--sans); letter-spacing: .01em; margin-top: 4px; }
+.restriction { color: #b2b2b2; font-size: 10px; letter-spacing: .08em; }
+.guns { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 10px; }
+.loadout .guns button { height: clamp(106px,16vh,187px); overflow: hidden; }
+.guns small { position: absolute; top: 10px; left: 12px; font-size: 10px; }
+.guns canvas { width: 84%; height: 62%; transform: scaleY(-1); object-fit: contain; display: block; margin: 2% auto; filter: brightness(1.44); }
+.guns b { font-size: clamp(11px,1vw,16px); letter-spacing: .09em; }
+.guns button:disabled { opacity: .42; cursor: default; }
+.loadout footer { justify-content: space-between; gap: 20px; }
+.hardware-note { display: none; }
+.device { gap: 4px; }
+.device h2 { margin: 0 14px 0 0; }
+.device button { padding: 7px 13px; font-size: 11px; font-weight: 650; letter-spacing: .06em; background: #ffffff12; }
+.device button[aria-pressed=true] { color: #131414; background: #ece8df; }
+.device button[aria-pressed=false]:hover { background: #ffffff2a; }
+.guide { margin-top: 12px; font-size: 12px; gap: 8px 16px; color: #ddd; text-transform: none; flex-wrap: wrap; }
+.guide span { display: flex; align-items: center; gap: 6px; }
+.loadout .deploy:focus-visible { box-shadow: inset 0 0 0 3px white; }
+.loadout .deploy {
+  background: var(--orange); color: #180e09; font-size: clamp(22px,2vw,36px);
+  gap: 14px; padding: 0 2vw; height: clamp(56px,9vh,90px); width: 26%; flex: none;
+  clip-path: polygon(0 0,100% 0,100% calc(100% - 14px),calc(100% - 14px) 100%,0 100%);
+}
+.deploy:hover { background: #ff9667; }
+.deploy kbd { margin-left: auto; color: inherit; border-color: #24171080; }
+@media (max-width: 1120px) {
+  .match-options label { grid-template-columns: auto; gap: 3px; font-size: 10px; }
+  .match-options select { padding: 4px; font-size: 13px; }
+  .guide span:nth-child(5), .guide span:nth-child(6) { display: none; }
+}
+@media (max-width: 980px) {
+  .loadout header button { gap: 5px; font-size: 11px; }
+  .loadout header kbd { display: none; }
+  .loadout { padding: 0 3vw; }
+  .loadout .missions button { gap: 9px; }
+  .briefing { gap: 4%; grid-template-columns: 38% 1fr; }
+  .guide { font-size: 11px; gap: 8px; }
+  .loadout .deploy { width: auto; gap: 6px; }
+  .deploy kbd { display: none; }
+}
+@media (max-width: 700px) {
+  .loadout { height: auto; padding: 12px 16px 20px; display: block; }
+  .loadout header { padding-bottom: 14px; flex-wrap: wrap; gap: 10px; }
+  .loadout h1 { width: min(44vw, 230px); }
+  .loadout header button { font-size: 10px; letter-spacing: .02em; }
+  .loadout header button svg { display: none; }
+  .match-options { order: 1; width: 100%; }
+  .match-options label { flex: 1; }
+  .match-options select { padding: 8px; }
+  .missions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .missions h2 { grid-column: 1 / -1; }
+  .loadout h2 { margin-bottom: 0; }
+  .loadout .missions button { padding: 12px; margin: 0; align-items: flex-start; }
+  .missions svg { display: none; }
+  .missions small { font-size: 10px; letter-spacing: 0; }
+  .missions b { font-size: clamp(15px, 4.6vw, 22px); }
+  .description { line-height: 1.35; }
+  .rack h2 { margin-bottom: 10px; }
+  .hardware-note { display: block; margin-top: 12px; font-size: 13px; text-transform: none; color: #e5e2da; }
+  .loadout .stats { font-size: 9px; letter-spacing: .04em; }
+  .stats strong { font-size: 14px; }
+  .loadout .guns button { height: 78px; }
+  .guns b { font-size: 10px; }
+  .guns small { display: none; }
+  .briefing { display: block; margin-top: 12px; }
+  .showcase { height: 200px; }
+  .model { font-size: 25px; }
+  .identity { top: 5%; }
+  .photo { top: 20%; bottom: 25%; }
+  .guns { gap: 5px; }
+  .guns canvas { width: 96%; height: 46%; margin: 0 auto; }
+  .guns b { display: grid; place-items: center; height: 24px; letter-spacing: .01em; font-size: 10px; }
+  .loadout .guide { display: none; }
+  .loadout footer { display: block; margin-top: 20px; }
+  .loadout .deploy { width: 100%; height: 56px; margin-top: 16px; justify-content: center; }
+  .device { flex-wrap: wrap; }
+  .device button { flex: auto; padding: 10px 5px; }
+  .loadout .device h2 { width: 100%; margin-bottom: 6px; }
+}
+@media (max-width: 360px) {
+  .loadout header { gap: 6px; }
+  .loadout .missions button { padding: 10px 7px; }
+  .stats strong { font-size: 12px; }
+  .loadout .stats { font-size: 8px; }
+}
+@media (pointer: coarse) and (min-width: 701px) {
+  .hardware-note { display: block; font: 13px var(--sans); text-transform: none; margin-top: 12px; }
+  .loadout .guide { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .photo canvas { animation: none; } }

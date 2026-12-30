@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GLSL_LIGHTING } from '../render/shaders/world.glsl.js';
 import { GLSL_NOISE } from '../render/shaders/noise.glsl.js';
 
-export const DECAL = { HOLE_HARD: 0, HOLE_SOFT: 1, HOLE_METAL: 2, HOLE_GLASS: 3, SCORCH: 4, BLOOD: 5 };
+export const DECAL = { HOLE_HARD: 0, HOLE_SOFT: 1, HOLE_METAL: 2, HOLE_GLASS: 3, SCORCH: 4, BLOOD: 5, POOL: 6 };
 
 const DECAL_VERT = /* glsl */`
 precision highp float;
@@ -39,7 +39,10 @@ in vec3 vNormal;
 in vec2 vUv;
 in vec4 vDecal;
 uniform mat4 viewMatrix;
-layout(location = 0) out vec4 outColor;
+layout(location = 0) out vec4 outDirect;
+layout(location = 1) out vec4 outAmbient;
+layout(location = 2) out vec4 outNormal;
+layout(location = 3) out vec4 outVelocity;
 
 void main(){
   vec2 c = vUv * 2.0 - 1.0;
@@ -90,6 +93,12 @@ void main(){
     albedo = vec3(0.020, 0.018, 0.016);
     alpha = mask * 0.8;
     rough = 0.95;
+  } else if (kind == 6) {
+    float edge = fbm(c * 4.6 + seed * 19., 4, .54);
+    float pool = length(c * vec2(1.23, .95)) + (edge - .5) * .31;
+    alpha = 1. - smoothstep(vDecal.w - .05, vDecal.w, pool);
+    albedo = mix(vec3(.042,.001,.001),vec3(.19,.004,.003),edge);
+    rough = .21;
   } else {
     // blood: dense core, feathered edge, a few thrown droplets
     float n = fbm(c * 2.8 + seed * 23.0, 4, 0.6);
@@ -115,13 +124,14 @@ void main(){
   N = normalize(N - normalize(vec3(c.x, 0.0, c.y)) * crater * 0.0);
   float viewDepth = -(viewMatrix * vec4(vWorldPos, 1.0)).z;
   SurfaceOut s = shadeSurface(vWorldPos, N, V, albedo, rough, kind == 2 ? 0.85 : 0.0, 1.0, viewDepth, 1.0, 0.0);
-  vec3 col = s.direct + s.ambient;
 
   float dist = distance(uCameraPos, vWorldPos);
   float fogAmount = 1.0 - exp(-dist * uFogDensity);
-  col = mix(col, uFogColor, clamp(fogAmount, 0.0, 1.0));
-
-  outColor = vec4(col, alpha);
+  outDirect = vec4(s.direct * (1.0 - fogAmount), alpha);
+  outAmbient = vec4(mix(s.ambient, uFogColor, fogAmount), alpha);
+  // Zero alpha preserves the underlying surface normal and motion vectors.
+  outNormal = vec4(0.);
+  outVelocity = vec4(0.);
 }
 `;
 
@@ -176,6 +186,11 @@ export class DecalSystem {
       fragmentShader: DECAL_FRAG,
       uniforms: { ...lightUniforms, viewMatrix: { value: new THREE.Matrix4() } },
       transparent: true,
+      blending: THREE.CustomBlending,
+      blendSrc: THREE.SrcAlphaFactor,
+      blendDst: THREE.OneMinusSrcAlphaFactor,
+      blendSrcAlpha: THREE.ZeroFactor,
+      blendDstAlpha: THREE.OneFactor,
       depthWrite: false,
       depthTest: true,
       polygonOffset: true,
@@ -230,7 +245,7 @@ export class DecalSystem {
       this.decal[di] = kind;
       this.decal[di + 1] = seed;
       this.decal[di + 2] = 1;
-      this.decal[di + 3] = size;
+      this.decal[di + 3] = kind === DECAL.POOL ? 0 : size;
     }
     this.ages[i] = 0;
     this.lifetimes[i] = life;
@@ -248,6 +263,10 @@ export class DecalSystem {
       if (!this.active[i]) continue;
       this.ages[i] += dt;
       const t = this.ages[i] / this.lifetimes[i];
+      if (this.decal[i * 16] === DECAL.POOL) {
+        const radius = 0.83 * (1 - Math.exp(-this.ages[i] * 0.85));
+        for (let k = 0; k < 4; k++) this.decal[i * 16 + k * 4 + 3] = radius;
+      }
       if (t >= 1) {
         this.active[i] = 0;
         for (let k = 0; k < 4; k++) this.decal[(i * 4 + k) * 4 + 2] = 0;

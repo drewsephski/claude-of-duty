@@ -492,7 +492,7 @@ export class RenderGraph {
     const c = this.combinePass.uniforms;
     c.uDirect.value = this.gbuffer.textures[0];
     c.uAmbient.value = this.gbuffer.textures[1];
-    c.uAO.value = q.aoEnabled ? this.aoTarget.texture : _whiteTexture(renderer);
+    c.uAO.value = q.aoEnabled ? this.aoTarget.texture : _whiteTexture();
     c.uAOStrength.value = q.aoEnabled ? 1.0 : 0.0;
     this.combinePass.render(renderer, this.hdrTarget);
 
@@ -617,7 +617,7 @@ export class RenderGraph {
     // ------------------------------------------------------------- composite
     const cp = this.compositePass.uniforms;
     cp.uColor.value = colorTex;
-    cp.uBloom.value = q.bloom ? this.bloomUpTargets[0].texture : _blackTexture(renderer);
+    cp.uBloom.value = q.bloom ? this.bloomUpTargets[0].texture : _blackTexture();
     cp.uExposure.value = exposureTex;
     cp.uResolution.value.set(this.renderWidth, this.renderHeight);
     cp.uTime.value = options.time || 0;
@@ -637,7 +637,7 @@ export class RenderGraph {
       d.uDepth.value = this.depthTexture;
       d.uDirect.value = this.gbuffer.textures[0];
       d.uAmbient.value = this.gbuffer.textures[1];
-      d.uBloom.value = q.bloom ? this.bloomUpTargets[0].texture : _blackTexture(renderer);
+      d.uBloom.value = q.bloom ? this.bloomUpTargets[0].texture : _blackTexture();
       d.uMode.value = this.debugView;
       d.uCascadeCount.value = this.shadows.cascadeCount;
       this.debugPass.render(renderer, null);

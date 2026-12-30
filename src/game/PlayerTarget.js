@@ -24,6 +24,7 @@ export class PlayerTarget {
   }
 
   get alive() { return this.player.alive; }
+  get spawnProtected() { return this.player.spawnProtect > 0; }
   get health() { return this.player.health; }
 
   /** Rebuild the capsules from the controller each fixed step. */
@@ -51,7 +52,8 @@ export class PlayerTarget {
   }
 
   applyDamage(amount, info) {
-    const killed = this.player.applyDamage(amount, info.source, 'bullet');
+    if (!this.alive || this.spawnProtected) return false;
+    const killed = this.player.applyDamage(amount, info.source, info.kind, info.zone);
     this.onDamaged?.(amount, info);
     return killed;
   }

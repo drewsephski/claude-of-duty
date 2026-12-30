@@ -11,7 +11,7 @@ export class MaterialFactory {
   constructor(lightUniforms, materialLibrary) {
     this.lightUniforms = lightUniforms;
     this.lib = materialLibrary;
-    this.materials = [];
+    this.materials = new Set();
   }
 
   _baseUniforms() {
@@ -40,7 +40,7 @@ export class MaterialFactory {
     });
     mat.uniforms.uDetailStrength.value = detailStrength;
     mat.name = name;
-    this.materials.push(mat);
+    this.materials.add(mat);
     return mat;
   }
 
@@ -85,6 +85,7 @@ export class MaterialFactory {
         uOrmArray: { value: this.lib.orm },
         uDetailStrength: { value: 1.0 },
         uHitFlash: { value: 0 },
+        uWound: { value: new THREE.Vector4(0, 0, 0, -1) },
         uBones: { value: null },
         uPrevBones: { value: null },
         uPrevViewProjection: prevViewProjection
@@ -97,13 +98,15 @@ export class MaterialFactory {
       depthWrite: true
     });
     mat.name = 'character';
-    this.materials.push(mat);
+    // Each deployment replaces the squad and its per-character bone arrays.
+    this.materials.add(mat);
+    mat.addEventListener('dispose', () => this.materials.delete(mat));
     return mat;
   }
 
   dispose() {
     for (const m of this.materials) m.dispose();
-    this.materials.length = 0;
+    this.materials.clear();
   }
 }
 

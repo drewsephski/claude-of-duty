@@ -123,7 +123,8 @@ const DEFAULTS = {
   chromaticAberration: 0.4,
   vignette: 0.5,
   cameraShake: 0.85,
-  showFps: true,
+  showRadar: true,
+  showFps: false,
   difficulty: 'regular',
   // dawn | morning | day | sunset | night — see TIME_OF_DAY in render/Sky.js
   timeOfDay: 'day',

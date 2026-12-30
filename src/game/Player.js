@@ -88,6 +88,9 @@ export class Player {
     this.maxHealth = 100;
     this.armor = 0;
     this.alive = true;
+    this.opticZoom = 1;
+    this.adsTime = 0.19;
+    this.onSlide = this.onFootstep = this.onDeath = null;
     this.lastDamageTime = -99;
     this.regenDelay = 5.5;
     this.regenRate = 14;
@@ -142,6 +145,10 @@ export class Player {
   get crouched() { return this.stance === STANCE.CROUCH; }
 
   spawn(point) {
+    this.deathAge = 0;
+    this.wantsAds = this.sprinting = false;
+    this.adsBlend = 0;
+    this.eye.copy(point).y += this.eyeHeight;
     this.controller.position.copy(point);
     this.controller.velocity.set(0, 0, 0);
     this._prevPosition.copy(point);
@@ -164,7 +171,7 @@ export class Player {
   /** Mouse look is applied every frame, not on the fixed step. */
   look(dx, dy) {
     if (!this.alive) return;
-    const scale = 1 - this.adsBlend * (1 - Settings.data.adsMultiplier);
+    const scale = 1 - this.adsBlend * (1 - Settings.data.adsMultiplier / this.opticZoom);
     this.yaw -= dx * scale;
     this.pitch -= dy * scale;
     const limit = Math.PI * 0.5 - 0.015;
@@ -185,11 +192,16 @@ export class Player {
 
   /** Called on the fixed simulation step. */
   update(dt, time) {
+    this.simTime = time;
     this._prevPosition.copy(this.controller.position);
     this.timeSinceFire += dt;
     this.spawnProtect = Math.max(0, this.spawnProtect - dt);
 
     if (!this.alive) {
+      this.deathAge += dt;
+      this.adsBlend = damp(this.adsBlend, 0, 11, dt);
+      this.controller.velocity.x *= Math.exp(-dt * 6);
+      this.controller.velocity.z *= Math.exp(-dt * 6);
       this.controller.velocity.y -= GRAVITY * dt;
       _disp.copy(this.controller.velocity).multiplyScalar(dt);
       this.controller.move(dt, _disp);
@@ -268,7 +280,7 @@ export class Player {
     this.sprinting = input.action('sprint') && movingForward && !this.crouched
       && this.airborneFor < COYOTE_TIME && !this.wantsAds && this.timeSinceFire > 0.16;
     const adsTarget = this.wantsAds && !this.sprinting ? 1 : 0;
-    this.adsBlend = damp(this.adsBlend, adsTarget, adsTarget > 0.5 ? 17 : 14, dt);
+    this.adsBlend = damp(this.adsBlend, adsTarget, adsTarget > 0.5 ? 17 * 0.19 / this.adsTime : 14, dt);
 
     // Sprinting is both hands on the weapon and a full stride; there is no
     // shoulder left to hang a lean off.
@@ -557,6 +569,15 @@ export class Player {
     this.viewRoll = this.leanSpring.value + this.rollKick.value
       - this.leanBlend * LEAN_ROLL
       + Math.sin(this.bobPhase + 1.1) * 0.012 * bobScale;
+    if (!this.alive) {
+      const t = Math.min(1, this.deathAge / 0.59);
+      const fall = t * t;
+      const bounce = Math.max(0, this.deathAge - 0.59);
+      this.eye.y += (this._renderPosition.y + 0.17 - this.eye.y) * fall
+        + Math.abs(Math.sin(bounce * 19)) * 0.13 * Math.exp(-bounce * 9);
+      this.viewRoll += this.deathSide * (1.19 * fall + 0.07 * Math.sin(bounce * 16) * Math.exp(-bounce * 6));
+      this.viewPitch += (-0.08 - this.viewPitch) * t + Math.sin(t * Math.PI) * 0.18;
+    }
   }
 
   applyToCamera(camera) {
@@ -575,15 +596,19 @@ export class Player {
     return out.copy(this.eye);
   }
 
-  applyDamage(amount, source, kind = 'bullet') {
+  applyDamage(amount, source, kind = 'bullet', zone = 'body') {
     if (!this.alive || this.spawnProtect > 0) return false;
+    this.lastDamageTime = this.simTime ?? 0;
     this.health -= amount;
     this.lastDamage = { amount, source, kind, time: performance.now() / 1000 };
     if (this.health <= 0) {
       this.health = 0;
       this.alive = false;
       this.deaths++;
-      this.onDeath?.(source);
+      const from = source?.position;
+      this.deathSide = from && (from.x - this.eye.x) * Math.cos(this.yaw)
+        - (from.z - this.eye.z) * Math.sin(this.yaw) > 0 ? -1 : 1;
+      this.onDeath?.(source, zone);
       return true;
     }
     return false;

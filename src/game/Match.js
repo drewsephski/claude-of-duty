@@ -32,7 +32,7 @@ export class Match {
   registerPlayer(id, { name, team, isLocal = false }) {
     this.players.set(id, {
       id, name, team, isLocal,
-      kills: 0, deaths: 0, headshots: 0, shots: 0, hits: 0, streak: 0, bestStreak: 0
+      kills: 0, deaths: 0, headshots: 0, shots: 0, hits: 0, lastHitShot: 0, streak: 0, bestStreak: 0
     });
     return this.players.get(id);
   }
@@ -107,11 +107,18 @@ export class Match {
     return event;
   }
 
-  registerShot(id, hit = false) {
+  registerShot(id) {
     const p = this.players.get(id);
-    if (!p) return;
-    p.shots++;
-    if (hit) p.hits++;
+    if (p) p.shots++;
+  }
+
+  registerHit(id) {
+    const p = this.players.get(id);
+    // Accuracy measures trigger pulls that connected. Pellets and rounds
+    // piercing multiple targets each count at most once for the shooter.
+    if (!p || p.lastHitShot === p.shots) return;
+    p.lastHitShot = p.shots;
+    p.hits++;
   }
 
   _end(winner, reason) {
@@ -127,6 +134,7 @@ export class Match {
     const rows = [...this.players.values()].map((p) => ({
       name: p.name,
       team: p.team,
+      bestStreak: p.bestStreak,
       kills: p.kills,
       deaths: p.deaths,
       headshots: p.headshots,

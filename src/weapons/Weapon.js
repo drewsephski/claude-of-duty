@@ -1,8 +1,9 @@
+import { CARBINE, MAG_IN, MAG_OUT } from './Arsenal.js';
 import * as THREE from 'three';
 import { SeededRandom } from '../core/SeededRandom.js';
 
 /**
- * Fire control for the carbine.
+ * Shared fire control for the primary weapons.
  *
  * The recoil pattern is a fixed, learnable curve — the same magazine dumped
  * twice climbs the same way — while spread is a separate, state-driven cone
@@ -12,35 +13,6 @@ import { SeededRandom } from '../core/SeededRandom.js';
 
 export const FIRE_MODE = { AUTO: 0, BURST: 1, SEMI: 2 };
 export const FIRE_MODE_NAME = ['AUTO', 'BURST', 'SEMI'];
-
-const CARBINE = {
-  name: 'MK18 CARBINE',
-  caliber: '5.56x45',
-  rpm: 780,
-  magSize: 30,
-  reserve: 210,
-  damage: 27,
-  headMultiplier: 2.35,
-  limbMultiplier: 0.82,
-  muzzleVelocity: 860,
-  falloffStart: 34,
-  falloffEnd: 96,
-  falloffFloor: 0.58,
-  penetration: 0.85,
-  reloadTactical: 2.05,
-  reloadEmpty: 2.95,
-  drawTime: 0.62,
-  adsTime: 0.19,
-  // spread in radians
-  spreadBase: 0.0006,
-  spreadAds: 0.00022,
-  spreadMove: 0.0125,
-  spreadAir: 0.030,
-  spreadCrouch: 0.72,
-  spreadPerShot: 0.00085,
-  spreadDecay: 5.6,
-  spreadMax: 0.026
-};
 
 /** Deterministic recoil: a rising trunk with a signed horizontal drift. */
 function buildRecoilPattern(seed, count) {
@@ -62,20 +34,35 @@ function buildRecoilPattern(seed, count) {
 }
 
 export class Weapon {
-  constructor({ audio, viewModel, player, combat, seed = 0x1f0a }) {
-    this.spec = CARBINE;
+  constructor({ audio, viewModel, player, combat, owner = player, seed = 0x1f0a }) {
+    this.seed = seed;
     this.audio = audio;
     this.vm = viewModel;
     this.player = player;
+    this.owner = owner;
+    this.onFire = null;
     this.combat = combat;
 
-    this.pattern = buildRecoilPattern(seed, this.spec.magSize + 4);
-    this.rng = new SeededRandom(seed ^ 0x77);
+    this.equip(CARBINE);
+  }
+
+  equip(spec) {
+    this.spec = spec;
+    this.pattern = buildRecoilPattern(this.seed, spec.magSize + 4);
+    this.rng = new SeededRandom(this.seed ^ 0x77);
+    this.fireMode = spec.semiOnly ? FIRE_MODE.SEMI : FIRE_MODE.AUTO;
+    this.totalShots = 0;
+    this.hits = 0;
+    this.reset();
+  }
+
+  reset() {
+    this.vm.action = null;
 
     this.ammo = this.spec.magSize;
     this.reserve = this.spec.reserve;
     this.chambered = true;
-    this.fireMode = FIRE_MODE.AUTO;
+
     this.shotIndex = 0;
     this.fireTimer = 0;
     this.triggerHeld = false;
@@ -88,14 +75,14 @@ export class Weapon {
     this.lastShotTime = -99;
     this.boltLocked = false;
     this.heat = 0;
-    this.totalShots = 0;
-    this.hits = 0;
   }
 
+  get reloadProgress() { return this.reloading ? 1 - this.reloadTimer / this._reloadTotal : 0; }
   get magEmpty() { return this.ammo <= 0; }
   get shotInterval() { return 60 / this.spec.rpm; }
 
   cycleFireMode() {
+    if (this.spec.semiOnly) return FIRE_MODE_NAME[this.fireMode];
     this.fireMode = (this.fireMode + 1) % 3;
     this.audio?.playSelector(this.player.eye);
     return FIRE_MODE_NAME[this.fireMode];
@@ -113,6 +100,7 @@ export class Weapon {
 
   startReload() {
     if (this.reloading || this.ammo >= this.spec.magSize || this.reserve <= 0) return false;
+    this.burstRemaining = 0;
     this.reloading = true;
     this.reloadType = this.ammo <= 0 ? 'empty' : 'tactical';
     this.reloadTimer = this.reloadType === 'empty' ? this.spec.reloadEmpty : this.spec.reloadTactical;
@@ -129,15 +117,15 @@ export class Weapon {
     const empty = this.reloadType === 'empty';
     const dur = this._reloadTotal;
     this.vm.startAction('reload', dur, (t, p, r, vm) => {
-      // canted-in mag change; the gun rolls toward the support hand and dips
-      const dip = Math.sin(Math.min(t * 3.6, Math.PI)) * 1.0;
-      const roll = Math.sin(Math.min(t * 3.0, Math.PI)) * 1.0;
-      p.x += 0.052 * dip;
-      p.y += -0.078 * dip;
-      p.z += 0.030 * dip;
-      r.x += 0.30 * dip;
-      r.y += -0.42 * roll;
-      r.z += 0.55 * roll;
+      // Raise the receiver and roll the magazine well toward the support hand.
+      const lift = Math.sin(Math.min(t * 3.6, Math.PI));
+      const roll = Math.sin(t * Math.PI);
+      p.x -= 0.05 * lift;
+      p.y += 0.068 * lift;
+      p.z += 0.03 * lift;
+      r.x += 0.15 * lift;
+      r.y += 0.55 * roll;
+      r.z -= 0.55 * roll;
 
       if (empty) {
         // charging handle yank at the tail of the animation
@@ -152,19 +140,26 @@ export class Weapon {
   }
 
   update(dt, time) {
-    this.fireTimer -= dt;
+    this.fireTimer = this.fireTimer > 0 ? this.fireTimer - dt : 0;
     this.spread = Math.max(0, this.spread - this.spec.spreadDecay * this.spread * dt);
     this.heat = Math.max(0, this.heat - dt * 0.45);
 
+    // A fresh press can interrupt a tactical reload until the mag drops.
+    // Consume later presses so a released trigger cannot fire on completion.
+    if (this.reloading && this.triggerPulled && !this._magOut && this.ammo > 0 && this.player.alive) {
+      this.reloading = false;
+      this.vm.cancelAction();
+    }
     if (this.reloading) {
+      this.triggerPulled = false;
       this.reloadTimer -= dt;
-      const progress = 1 - this.reloadTimer / this._reloadTotal;
-      if (!this._magOut && progress > 0.26) {
+      const progress = this.reloadProgress;
+      if (!this._magOut && progress >= MAG_OUT) {
         this._magOut = true;
         this.audio?.playMagOut(this.player.eye);
         this.combat?.dropMagazine(this.vm);
       }
-      if (!this._magIn && progress > 0.62) {
+      if (!this._magIn && progress >= MAG_IN) {
         this._magIn = true;
         this.audio?.playMagIn(this.player.eye);
       }
@@ -206,9 +201,10 @@ export class Weapon {
 
   _finishReload() {
     const need = this.spec.magSize - this.ammo;
-    const take = Math.min(need + (this.reloadType === 'empty' ? 0 : 0), this.reserve);
+    const take = Math.min(need, this.reserve);
     this.ammo += take;
     this.reserve -= take;
+    if (this.vm.action?.name === 'reload') this.vm.cancelAction();
     this.reloading = false;
     this.boltLocked = false;
     this.shotIndex = 0;
@@ -218,7 +214,9 @@ export class Weapon {
   fire(time) {
     this.ammo--;
     this.totalShots++;
-    this.fireTimer = this.shotInterval;
+    // Carry substep error through sustained fire, without banking idle time.
+    this.fireTimer += this.shotInterval;
+    if (time - this.lastShotTime > .32) this.shotIndex = 0;
     this.lastShotTime = time;
     this.player.timeSinceFire = 0;
     this.heat = Math.min(1, this.heat + 0.055);
@@ -232,8 +230,18 @@ export class Weapon {
     const adsScale = 1 - this.player.adsBlend * 0.30;
     const crouchScale = this.player.crouched ? 0.82 : 1;
     const moveScale = 1 + Math.min(this.player.speedNorm, 1) * 0.28;
-    const kick = adsScale * crouchScale * moveScale;
+    const kick = adsScale * crouchScale * moveScale * this.spec.recoil;
 
+    // Resolve the shot before its kick moves the point of aim.
+    this.onFire?.();
+    const origin = this.player.aimOrigin(_origin);
+    for (let i = 0; i < this.spec.pellets; i++) {
+      this.combat.fireBullet({
+        origin, direction: this._shotDirection(), owner: this.owner,
+        team: this.player.team, damage: this.spec.damage, spec: this.spec,
+        muzzle: this.vm.muzzleWorld, viewModel: this.vm, firstPerson: true
+      });
+    }
     this.player.addRecoil(vert * kick, horiz * kick, 0.68);
     this.player.pitchKick.nudge(vert * kick * 5.5);
     this.player.yawKick.nudge(horiz * kick * 4.0);
@@ -250,23 +258,11 @@ export class Weapon {
     // spread grows per shot and with movement state
     this.spread = Math.min(this.spec.spreadMax, this.spread + this.spec.spreadPerShot);
 
-    const dir = this._shotDirection();
-    this.combat.fireBullet({
-      origin: this.player.aimOrigin(_origin),
-      direction: dir,
-      owner: this.player,
-      team: this.player.team,
-      damage: this.spec.damage,
-      spec: this.spec,
-      muzzle: this.vm.muzzleWorld,
-      viewModel: this.vm,
-      firstPerson: true
+    this.audio?.playShot(this.player.eye, {
+      heat: this.heat, indoors: this.combat.indoorFactor, pitch: this.spec.pitch
     });
-
-    this.audio?.playShot(this.player.eye, { heat: this.heat, indoors: this.combat.indoorFactor });
     this.combat.spawnMuzzleFlash(this.vm.muzzleWorld, this.vm.sightAxis, true);
     this.combat.ejectCasing(this.vm.ejectWorld, this.vm.ejectDirWorld, this.player.velocity);
-    this.onFire?.();
   }
 
   /** Current aim cone, in radians. */
@@ -306,7 +302,7 @@ export class Weapon {
       reserve: this.reserve,
       mode: FIRE_MODE_NAME[this.fireMode],
       reloading: this.reloading,
-      reloadProgress: this.reloading ? 1 - this.reloadTimer / this._reloadTotal : 0,
+      reloadProgress: this.reloadProgress,
       spread: this.currentSpread()
     };
   }

@@ -420,7 +420,22 @@ void main(){
   // dust accumulation on upward faces, grime in crevices (linear reflectances)
   float up = clamp(vNormal.y, 0.0, 1.0);
   float dustMask = up * up * (0.35 + macro * 0.5) * (0.55 + vWear * 0.6);
-  albedo = mix(albedo, vec3(0.255, 0.192, 0.108), clamp(dustMask * 0.42, 0.0, 0.5));
+  // The dust layer belongs to the street, not the optic, gloves or foliage.
+  dustMask *= (1.0 - uViewmodelLight) * (layer == 17.0 ? 0.0 : 1.0);
+  albedo = mix(albedo, vec3(0.215, 0.171, 0.112), dustMask * 0.24);
+
+  // Scuffed tire paths and remnants of road paint along the central avenue.
+  if (abs(vWorldPos.x) < 7.2 && abs(vWorldPos.y) < .22 && up > .95 && (layer == 9. || layer == 10.)) {
+    vec2 road = vWorldPos.xz;
+    float grit = vnoise(road * 18.);
+    float lane = abs(road.x + sin(road.y*.14)*.32 + (macro-.5)*1.5);
+    float tire = abs(abs(lane-3.1)-.84);
+    float tracks = 1.-smoothstep(.085,.32,tire + (grit-.5)*.12);
+    float broken = smoothstep(.35,.63,macro2*.72 + grit*.28);
+    albedo *= .81 - tracks * (.1 + .31 * broken);
+    float stripe = 1.-smoothstep(.047,.069,abs(abs(road.x)-.125));
+    albedo = mix(albedo,vec3(.72,.49,.18), stripe * broken * .8);
+  }
 
   float wear = clamp(vWear * (0.4 + macro * 1.2), 0.0, 1.0);
   albedo = mix(albedo, albedo * 0.72, wear * 0.4);
@@ -433,7 +448,7 @@ void main(){
   // walls are dirtiest where water and feet reach them — and both are cheap
   // here, because doing it in the shader weathers the whole map at once rather
   // than one prop at a time.
-  float vertical = 1.0 - clamp(abs(vNormal.y) * 1.6, 0.0, 1.0);
+  float vertical = (1.0 - uViewmodelLight) * (1.0 - clamp(abs(vNormal.y) * 1.6, 0.0, 1.0));
 
   // Splash zone: the district floor sits near y=0, so height above it is a
   // good enough proxy for ground contact without sampling the terrain.
@@ -468,6 +483,12 @@ void main(){
     + splash * 0.22 + blown * 0.25, 0.04, 1.0);
   float metal = orm.b * (1.0 - dustMask * 0.5) * (1.0 - clamp(splash, 0.0, 1.0) * 0.6);
   float ao = orm.r;
+  if (uViewmodelLight > 0. && layer == 14.) {
+    // Burnishing follows local surface UVs so it stays put during recoil.
+    float polish = smoothstep(.49,.74,fbm(vUv * vec2(7.,85.),3,.55));
+    rough = mix(rough,.32,polish*.76);
+    albedo *= .84 + .44 * polish;
+  }
 
   vec3 mapN = nrm.xyz * 2.0 - 1.0;
   mapN.xy *= uDetailStrength * mix(1.0, 0.35, clamp(viewDist / 60.0, 0.0, 1.0));
