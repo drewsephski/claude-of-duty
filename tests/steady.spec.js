@@ -71,6 +71,7 @@ test('a frozen target cannot take a host hit, and a new anchor restores eligibil
   const sent = [];
   Object.assign(duel, {
     host: true, rival: { alive: true }, game: { player: {}, match: { elapsed: 5 }, weapon: { totalShots: 1, spec: { id: 'rifle' } } },
+    localLife: 1, viewLife: 1, viewStamp: 5 - 1/60,
     metrics: { rejected: {} }, motion: { latest: 5 }, poseArrival: performance.now()/1000 - .4,
     room: { send: packet => sent.push(packet) }, firedAt: new Float64Array(64), seen: 4.95, presented: {}
   });
@@ -81,6 +82,11 @@ test('a frozen target cannot take a host hit, and a new anchor restores eligibil
   duel.poseArrival = performance.now() / 1000;
   expect(fire()).toBe(duel.presented);
   expect(sent[1].seen).toBe(4.95);
+  // A fresh target cannot make a previous-life camera eligible.
+  duel.localLife++;
+  expect(fire()).toBeNull();
+  expect(sent[2].seen).toBe(-1);
+  expect(duel.metrics.rejected['stale-view']).toBe(1);
 });
 
 test('reliable shots rewind real samples across asymmetric links but never invent a missing pose', async () => {
@@ -141,10 +147,10 @@ test('queued movement cannot refresh stale hitboxes or block the current anchor'
   expect(duel.poseAge(12)).toBe(Infinity);
 });
 
-test('two full material arrays and a three-layer mask replace separate channel maps', async ({ page }) => {
+test('close-detail surfaces occupy only the high-resolution array and masks stay single-channel', async ({ page }) => {
   const session = await boot(page, '?auto=1&quality=3&dynres=0');
   const result = await page.evaluate(() => {
-    const { world, renderer, materialLibrary } = window.__game;
+    const { world, renderer, materialLibrary, director, viewModel } = window.__game;
     const gl = renderer.getContext();
     const previous = renderer.getRenderTarget();
     try {
@@ -155,7 +161,11 @@ test('two full material arrays and a three-layer mask replace separate channel m
             gl['FRAMEBUFFER_ATTACHMENT_' + channel + '_SIZE']));
         return [target.width, target.depth, ...bits];
       });
-      const retained = world.meshes.some(({ geometry }) => ['uv','aTint','aLayer','aWear','aShelter']
+      const immutable = [
+        ...world.meshes.map(mesh => mesh.geometry), ...viewModel.warmGeometry(),
+        ...director.characters.flatMap(c => [c.models.near,c.models.far])
+      ];
+      const retained = immutable.some(geometry => ['uv','aTint','aLayer','aWear','aShelter','aBone','aBlend']
         .some(name => geometry.attributes[name]?.array));
       return { attachments, retained, builders: !!world.data.batches };
     } finally {
@@ -163,7 +173,7 @@ test('two full material arrays and a three-layer mask replace separate channel m
     }
   });
   expect(result).toEqual({
-    attachments: [[512,56,8,8,8,8], [512,56,8,8,8,8], [768,3,8,0,0,0], [768,10,8,8,8,8]],
+    attachments: [[512,51,8,8,8,8], [512,51,8,8,8,8], [768,3,8,0,0,0], [768,10,8,8,8,8]],
     retained: false, builders: false
   });
   session.assertClean();

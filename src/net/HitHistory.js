@@ -1,3 +1,4 @@
+import { TIME_EPS } from '../core/Time.js';
 import { Vector3 } from 'three';
 
 // A guest sees a delayed host frame before the reliable shot travels back.
@@ -59,18 +60,18 @@ export class HitHistory {
   }
 
   at(stamp, now, life, pingMs) {
-    if (!Number.isFinite(stamp) || stamp < 0 || stamp > now) return null;
+    if (!Number.isFinite(stamp) || stamp < 0 || stamp > now + TIME_EPS) return null;
     // Do not substitute an unrelated pose at the limit of the rewind window.
-    if (now - stamp > rewindLimit(pingMs) + 1e-6) return null;
+    if (now - stamp > rewindLimit(pingMs) + TIME_EPS) return null;
     const time = stamp;
     let newer = null;
     for (let i = this.count - 1; i >= Math.max(0, this.count - this.samples.length); i--) {
       const sample = this.samples[i % this.samples.length];
       // The older bracketing tick can precede the eligible shot window.
       if (sample.life !== life) break;
-      if (sample.stamp <= time) {
-        if (time === sample.stamp) return sample;
-        if (!newer || newer.stamp - sample.stamp > 1 / 60 + 1e-6) return null;
+      if (Math.abs(time - sample.stamp) <= TIME_EPS) return sample;
+      if (sample.stamp < time) {
+        if (!newer || newer.stamp - sample.stamp > 1 / 60 + TIME_EPS) return null;
         return this.blend(sample, newer, (time - sample.stamp) / (newer.stamp - sample.stamp));
       }
       newer = sample;

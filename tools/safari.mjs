@@ -10,6 +10,7 @@ import { installStalls, monitorPaging } from './stalls.mjs';
 
 if (process.platform !== 'darwin') throw new Error('Requires Safari on macOS');
 const game = await readFile(process.env.GAME_FILE || 'dist/Claude-of-Duty.html');
+const [width,height] = process.env.PANEL ? [2560,1664] : [2880,1800];
 const duration = Number(process.env.DURATION || 30);
 if (!(duration > 0 && duration <= 120)) throw new Error('Use 1–120 seconds for this foreground check');
 const token = '/' + randomUUID();
@@ -17,10 +18,12 @@ let critical = false;
 const stop = await monitorPaging(() => { critical = true; });
 const page = `<!doctype html><meta charset="utf-8"><title>Retina gameplay check</title>
 <style>body{margin:0;background:#111;color:white;font:16px system-ui}iframe{border:0;transform-origin:0 0}</style>
-<iframe width="1440" height="900" title="Production game"></iframe>
+<iframe title="Production game"></iframe>
 <script>
 const frame = document.querySelector('iframe');
-const scale = Math.min(1,innerWidth/1440,innerHeight/900);
+frame.width = ${width} / devicePixelRatio;
+frame.height = ${height} / devicePixelRatio;
+const scale = Math.min(1,innerWidth/frame.width,innerHeight/frame.height);
 frame.style.transform = 'scale('+scale+')';
 async function run() {
   // Measure this window's idle callback cadence before loading any game JS.
@@ -58,7 +61,7 @@ async function run() {
   try {
     w.installTraversal();
     w.installStalls();
-    return await w.sample({duration:${duration}});
+    return await w.sample({width:${width},height:${height},duration:${duration}});
   } finally { clearInterval(poll); }
 
 }

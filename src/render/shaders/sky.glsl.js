@@ -287,15 +287,19 @@ void main(){
 
   // Two ridgelines beyond the district. Sampling on a circle avoids a
   // longitude seam. Nearer rock retains more contrast through the dust.
-  if(dir.y < .26){
+  // Normalized value noise is bounded by one. Skip ridges above
+  // their maximum altitude, including the antialiased silhouette.
+  if(dir.y < .235){
     vec2 axis = dir.xz / max(.001, length(dir.xz));
     float light = uSunIntensity * .065;
     vec3 haze = mix(vec3(.76,.65,.54), vec3(.65,.76,.88), daylight) * light * uSunColor;
     for(int i=0;i<2;i++){
       float nearRange = float(i);
+      if(dir.y > .235 - nearRange * .065) break;
       vec2 q = axis * (4. + nearRange * 2.) + nearRange * 19.;
       float ridgeY = .023 + .21 * fbm(q, 6, .53) - nearRange * .065;
       float mask = 1. - smoothstep(ridgeY-.001,ridgeY+.001,dir.y);
+      if(mask == 0.) continue;
       float strata = fbm(q * 12. + vec2(dir.y * 34.,dir.y * 53.), 3, .53);
       vec3 rock = mix(vec3(.19,.23,.29), vec3(.57,.43,.32), strata) * light * uSunColor;
       float aerial = .62 - nearRange * .34 + .26 * smoothstep(0.,.12,ridgeY-dir.y);

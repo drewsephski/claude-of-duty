@@ -25,7 +25,10 @@ out vec4 vPrevClip;
 void main(){
   vec4 wp = instanceMatrix * vec4(position, 1.0);
   vWorldPos = wp.xyz;
-  vNormal = normalize(mat3(instanceMatrix) * normal);
+  // Inverse transpose for scaled, orthogonal instance axes (shotgun hulls).
+  mat3 axes = mat3(instanceMatrix);
+  vec3 scaleSq = vec3(dot(axes[0],axes[0]), dot(axes[1],axes[1]), dot(axes[2],axes[2]));
+  vNormal = normalize(axes * (normal / scaleSq));
   vUv = uv;
   vTint = iTint;
   vec4 clip = projectionMatrix * viewMatrix * wp;
@@ -109,13 +112,15 @@ export class InstancedBatch {
     this.mesh.material = this.material;
 
     this._m = new THREE.Matrix4();
+    this._p = new THREE.Vector3();
+    this._q = new THREE.Quaternion();
     this._s = new THREE.Vector3(1, 1, 1);
     this._owners = new Array(capacity);
   }
 
   // List position is the draw slot. A body can expire in the physics step
   // (which clears its metadata) without stranding an instance forever.
-  sync(list) {
+  sync(list, alpha = 1) {
     // Three selects and binds the shader before rejecting a zero-instance
     // draw. Keep empty batches out of both colour and shadow traversal.
     if (!list.length && !this.mesh.count) return;
@@ -131,7 +136,12 @@ export class InstancedBatch {
         tinted = true;
       }
       if (changed || !body.sleeping || !data.settled) {
-        this._m.compose(body.position, body.quaternion, data.scale || this._s);
+        // New pool occupants have no previous transform until their first
+        // integration. A sleeping prop must upload its exact final pose once.
+        const blend = alpha < 1 && body.lifetime > 0 && !body.sleeping;
+        const p = blend ? this._p.lerpVectors(body.prevPosition, body.position, alpha) : body.position;
+        const q = blend ? this._q.slerpQuaternions(body.prevQuaternion, body.quaternion, alpha) : body.quaternion;
+        this._m.compose(p, q, data.scale || this._s);
         this.mesh.setMatrixAt(count, this._m);
         data.settled = body.sleeping;
         moved = true;

@@ -155,17 +155,25 @@ export async function retainedMemory(page) {
   const session = await page.context().newCDPSession(page);
   try {
     const world = await page.evaluate(() => {
-      const { loop, world } = window.__game;
+      const { loop, world, director, viewModel } = window.__game;
       loop.stop();
       const seen = new Set(), bytes = {};
-      for (const { geometry } of world.meshes) {
+      function count(geometry, totals) {
         for (const [name, attr] of Object.entries({ ...geometry.attributes, index: geometry.index })) {
           if (!attr?.array || seen.has(attr.array.buffer)) continue;
           seen.add(attr.array.buffer);
-          bytes[name] = (bytes[name] || 0) + attr.array.buffer.byteLength;
+          totals[name] = (totals[name] || 0) + attr.array.buffer.byteLength;
         }
       }
-      return { bytes, builders: world.data?.batches?.length ?? 0, vertices: world.stats.vertices };
+      const operators = {}, weapons = {};
+      for (const { geometry } of world.meshes) count(geometry, bytes);
+      for (const { models } of director.characters) {
+        count(models.near, operators);
+        count(models.far, operators);
+      }
+      for (const model of viewModel.models.values()) for (const part of model) count(part, weapons);
+      count(viewModel.grenadeMesh.geometry, weapons);
+      return { bytes, operators, weapons, builders: world.data?.batches?.length ?? 0, vertices: world.stats.vertices };
     });
     await session.send('HeapProfiler.collectGarbage');
     return { world, ...await session.send('Runtime.getHeapUsage') };

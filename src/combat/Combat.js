@@ -611,7 +611,10 @@ export class Combat {
   }
 
   ejectCasing(position, direction, carrierVelocity, shotgun = false) {
-    if (this._casingBodies.length >= this.casings.capacity) return;
+    if (this._casingBodies.length >= this.casings.capacity) {
+      this.casings.sync(this._casingBodies);
+      if (this._casingBodies.length >= this.casings.capacity) return;
+    }
     const body = this.rigid.spawnOrRecycle();
     if (!body) return;
     if (shotgun) body.setBox(.035, .011, .011, .009);
@@ -638,7 +641,10 @@ export class Combat {
   }
 
   dropMagazine(vm) {
-    if (this._magBodies.length >= this.mags.capacity) return;
+    if (this._magBodies.length >= this.mags.capacity) {
+      this.mags.sync(this._magBodies);
+      if (this._magBodies.length >= this.mags.capacity) return;
+    }
     const body = this.rigid.spawnOrRecycle();
     if (!body) return;
     body.setBox(0.014, 0.092, 0.021, 0.18);
@@ -804,10 +810,14 @@ export class Combat {
       this._grenades.splice(i, 1);
     }
 
-    this.casings.sync(this._casingBodies);
-    this.mags.sync(this._magBodies);
-    this.grenadeBatch.sync(this._grenades);
     if (camera) this.particles.material.uniforms.uCameraPos.value.copy(camera.position);
+  }
+
+  // Submit transforms once per view, independently of simulation catch-up.
+  presentProps(alpha) {
+    this.casings.sync(this._casingBodies, alpha);
+    this.mags.sync(this._magBodies, alpha);
+    this.grenadeBatch.sync(this._grenades, alpha);
   }
 
   clear() {

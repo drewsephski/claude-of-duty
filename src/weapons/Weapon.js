@@ -1,3 +1,4 @@
+import { tickDown } from '../core/Time.js';
 import { CARBINE, MAG_IN, MAG_OUT } from './Arsenal.js';
 import * as THREE from 'three';
 import { SeededRandom } from '../core/SeededRandom.js';
@@ -173,15 +174,15 @@ export class Weapon {
     });
   }
 
-  update(dt, time) {
+  update(dt, time, viewReady = true) {
     if (this.shellDelay > 0) {
-      this.shellDelay -= dt;
+      this.shellDelay = tickDown(this.shellDelay, dt);
       if (this.shellDelay <= 0) {
         this.audio?.playChargingHandle(this.player.eye);
         this.combat.ejectCasing(this.vm.ejectWorld, this.vm.ejectDirWorld, this.player.velocity, true);
       }
     }
-    this.fireTimer = this.fireTimer > 0 ? this.fireTimer - dt : 0;
+    this.fireTimer = this.fireTimer > 0 ? tickDown(this.fireTimer, dt) : 0;
     this.spread = Math.max(0, this.spread - this.spec.spreadDecay * this.spread * dt);
     this.heat = Math.max(0, this.heat - dt * 0.45);
 
@@ -194,7 +195,7 @@ export class Weapon {
     if (this.reloading) {
       this.bufferTime = this.raiseTime = 0;
       this.triggerPulled = false;
-      this.reloadTimer -= dt;
+      this.reloadTimer = tickDown(this.reloadTimer, dt);
       const progress = this.reloadProgress;
       if (!this._magOut && progress >= MAG_OUT) {
         this._magOut = true;
@@ -217,13 +218,16 @@ export class Weapon {
 
     // A brief tap while bringing the rifle up or just before the next
     // legal round should survive the cooldown. Never bank a whole queue.
-    this.raiseTime = Math.max(0, this.raiseTime - dt);
-    this.bufferTime = Math.max(0, this.bufferTime - dt);
+    this.raiseTime = Math.max(0, tickDown(this.raiseTime, dt));
+    this.bufferTime = Math.max(0, tickDown(this.bufferTime, dt));
     // The shotgun and sniper rifle have long cycles. Allow a single
     // late tap without changing the cadence of held automatic fire.
     if (this.triggerPulled) this.bufferTime = this.raiseTime + (this.spec.semiOnly ? .083 : .05);
     this.triggerPulled = false;
-    if (this.player.sprinting || this.raiseTime > 0 || !this.player.alive) return;
+    // A skipped interval or respawn can invalidate the submitted eye.
+    // Keep advancing cooldowns and the normal single-tap buffer, but
+    // don't spend a round before a new camera has been presented.
+    if (!viewReady || this.player.sprinting || this.raiseTime > 0 || !this.player.alive) return;
 
     let wantShot = false;
     if (this.fireMode === FIRE_MODE.AUTO) {

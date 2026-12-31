@@ -185,9 +185,11 @@ export function loadSurfaces(layer) {
       pass.uniforms.uFoliage.value = index === layer.OLIVE || index === layer.BUSH || index === layer.GRASS;
       for (let channel = 0; channel < 2; channel++) {
         pass.uniforms.uOutput.value = channel;
-        pass.render(renderer, targets[channel], index);
         if (detailRT && index >= layer.PISTOL && index <= layer.SHOTGUN) {
           pass.render(renderer, detailRT, 2 * (index - layer.PISTOL) + channel);
+        } else {
+          const skipped = detailRT && index > layer.SHOTGUN ? layer.SHOTGUN - layer.PISTOL + 1 : 0;
+          pass.render(renderer, targets[channel], index - skipped);
         }
       }
       if (index === layer.GEAR_CLOTH || index === layer.SUIT) {

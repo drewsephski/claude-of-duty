@@ -81,7 +81,11 @@ export async function tracePage(page) {
       const gaps = inRange.slice(1).map((t,i) => (t-inRange[i])/1000).sort((a,b) => a-b);
       if (!gaps.length) return null;
       const p = f => gaps[Math.ceil(f*gaps.length)-1];
-      return { count: gaps.length, fps: 1e6*gaps.length/(inRange.at(-1)-inRange[0]),
+      const low = f => {
+        const tail = gaps.slice(-Math.ceil(f * gaps.length));
+        return 1000 * tail.length / tail.reduce((a,b) => a + b,0);
+      };
+      return { count: gaps.length, low1: low(.01), low01: low(.001), fps: 1e6*gaps.length/(inRange.at(-1)-inRange[0]),
         p50: p(.5), p95:p(.95), p99:p(.99), worst:gaps.at(-1), over25:gaps.filter(x=>x>25).length };
     }
     return { before, after, timeline, throttled, presentation: intervals(presentation),

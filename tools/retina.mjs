@@ -9,27 +9,38 @@ import { installStalls, monitorPaging, retainedMemory } from './stalls.mjs';
 import { installDuelScenario, summarizeDuel } from './duel-scenario.mjs';
 import { chromium } from '@playwright/test';
 import { pathToFileURL } from 'node:url';
-import { writeFile } from 'node:fs/promises';
+import { installReplay } from './replay.mjs';
+import { readFile, writeFile } from 'node:fs/promises';
 process.env.GAME_FRAME_LIMIT ??= 'browser';
 if (process.platform === 'darwin') process.env.GAME_ANGLE ??= 'metal';
 const { default: config } = await import('../playwright.config.js');
 
 const frames = Number(process.env.FRAMES || 1800);
 const timers = process.env.TIMERS || '';
-const duration = Number(process.env.DURATION || 0);
+const { RECORD, REPLAY } = process.env;
+const tape = REPLAY && JSON.parse(await readFile(REPLAY, 'utf8'));
+const fixed = !!(RECORD || REPLAY);
+const duration = tape ? tape.inputs.length / 120 : Number(process.env.DURATION || 0);
 if (!Number.isFinite(duration) || duration < 0) throw new Error('Invalid simulation duration');
 if (!Number.isSafeInteger(frames) || frames < 1) throw new Error('FRAMES must be a positive integer');
 
 const modes = process.argv.slice(2);
 const url = pathToFileURL(process.env.GAME_FILE || 'dist/Claude-of-Duty.html');
-const viewport = { width: 1440, height: 900 };
+if (fixed && (RECORD && REPLAY || modes.length !== 1 || modes[0].startsWith('online') ||
+    !duration || !Number.isInteger(duration * 60))) throw Error('Use RECORD or REPLAY with one solo mode and a whole frame count');
+const viewport = process.env.PANEL ? {width:1280,height:832} : { width: 1440, height: 900 };
+const width = viewport.width*2, height = viewport.height*2;
 const visible = process.env.FOREGROUND;
 const rounds = Number(process.env.ROUNDS || 1);
 const fullMatch = !!process.env.ROUNDS;
 if (fullMatch && (modes.length !== 1 || modes[0] !== 'online' || rounds < 1 || !Number.isSafeInteger(rounds))) {
   throw new Error('ROUNDS requires a positive integer and online mode');
 }
+const range = process.env.RANGE ? duration * 120 : 0;
 const continuous = fullMatch || !!process.env.TRAVERSE;
+if (process.env.RANGE && (continuous || !range || !modes.length || modes.some(m=>!m.startsWith('online')))) {
+  throw new Error('RANGE requires an online mode with DURATION and no traversal');
+}
 if (visible && !['window','fullscreen'].includes(visible)) throw new Error('Use FOREGROUND=window or fullscreen');
 if (visible && modes.some(m => m.startsWith('online'))) throw new Error('Two tabs cannot both have foreground focus');
 const launch = config.use.launchOptions;
@@ -50,11 +61,11 @@ async function boot(mode, join = '') {
     params.set('renderer', 'auto');
   }
   if (mode === 'msaa') params.set('msaa', '4');
-  if (!mode.startsWith('online')) params.set('auto', '1');
+  if (!fixed && !mode.startsWith('online')) params.set('auto', '1');
   if (timers) params.set('gpuTimers', timers);
   const start = performance.now();
   await page.goto(url + '?' + params + join);
-  if (visible) await foreground(page,visible);
+  if (visible) await foreground(page,visible,viewport);
   await page.waitForFunction(() => window.__ready, null, { timeout: 120000 });
   await page.evaluate(ms => { window.readyMs = ms; }, performance.now() - start);
   return page;
@@ -103,9 +114,10 @@ try {
     }, { frames, duration });
     for (let roundIndex = 0; roundIndex < rounds; roundIndex++) {
       if (!process.env.COLD && !fullMatch) await page.waitForTimeout(5100);
-      if (continuous) for (const p of pages) await p.evaluate(installTraversal, fullMatch);
+      if (fixed) await page.evaluate(installReplay, tape || null);
+      if (continuous || fixed) for (const p of pages) await p.evaluate(installTraversal, fullMatch);
       if (online) {
-        const settings = { rtt: +process.env.RTT || 0, jitter: +process.env.JITTER || 0,
+        const settings = { range, rtt: +process.env.RTT || 0, jitter: +process.env.JITTER || 0,
           split: Number(process.env.SPLIT ?? .35), burst: +process.env.BURST || 0,
           guestHz: +process.env.GUEST_HZ || 0,
           loss: +process.env.LOSS || 0, outage: +process.env.OUTAGE || 0, stall: +process.env.STALL || 0 };
@@ -122,11 +134,25 @@ try {
           appendFile(process.env.REPORT + '.jsonl', JSON.stringify(chunk) + '\n'));
       }
       const endTrace = process.env.TRACE ? await tracePage(primary) : null;
-      const samples = await Promise.all(pages.map(p => p.evaluate(sample, { frames, online, fullMatch, duration: fullMatch ? 330 : duration,
+      // Serializing thousands of pose samples on the winning page can
+      // block its last simulated network timer while the peer still plays.
+      // Leave the reports in their pages until both samplers have stopped.
+      const handles = await Promise.all(pages.map(p => p.evaluateHandle(sample, { width, height, frames, online, fullMatch, duration: fullMatch ? 330 : duration,
         block: (!online || p === guest) ? Math.min(1000, Math.max(0, +process.env.BLOCK || 0)) : 0 })));
+      const samples = await Promise.all(handles.map(async handle => {
+        try { return await handle.jsonValue(); }
+        finally { await handle.dispose(); }
+      }));
       const main = samples[pages.indexOf(primary)];
       if (endTrace) main.trace = await endTrace(main.stalls, main.range);
       if (stopPaging) main.paging = await stopPaging();
+      if (fixed) {
+        const result = await primary.evaluate(() => window.recording);
+        if (RECORD) await writeFile(RECORD, JSON.stringify(result));
+        main.replay = { frames: result.hashes.length, mismatch: tape ?
+          result.hashes.findIndex((hash, i) => hash !== tape.hashes[i]) : -1 };
+        if (main.replay.mismatch >= 0 || result.hashes.length !== duration*60) process.exitCode = 1;
+      }
       if (online) {
         summarizeDuel(samples, stats);
         if (fullMatch) {
@@ -134,7 +160,7 @@ try {
           main.agreed = a.scores.A === b.scores.B && a.scores.B === b.scores.A;
           if (!main.agreed || !a.scores.A && !a.scores.B) process.exitCode = 1;
         }
-        if (!fullMatch && duration >= 12 && (!main.scores.A || !main.scores.B)) {
+        if (!range && !fullMatch && duration >= 12 && (!main.scores.A || !main.scores.B)) {
           console.error('The duel did not produce a kill for both players');
           process.exitCode = 1;
         }
@@ -147,7 +173,10 @@ try {
           }));
           main.rematch = true;
         }
-        if (mode !== 'online') samples.splice(pages.indexOf(secondary), 1);
+        if (mode !== 'online') {
+          main.peerDuel = samples[pages.indexOf(secondary)].duel;
+          samples.splice(pages.indexOf(secondary), 1);
+        }
       }
       if (!online && process.env.HEAP) main.retained = await retainedMemory(primary);
       for (const data of samples) {
@@ -155,7 +184,7 @@ try {
         results.push(result);
         console.log(JSON.stringify(result, (_,v) => typeof v === 'number' ? +v.toFixed(4) : v));
         if ((visible && (data.unfocused || data.hidden || data.unfilled || (visible === 'fullscreen' && !data.display.fullscreen))) ||
-          data.stopped || data.native !== data.frame.length || data.drawingBuffer[0] !== 2880 || data.drawingBuffer[1] !== 1800
+          data.stopped || data.native !== data.frame.length || data.drawingBuffer[0] !== width || data.drawingBuffer[1] !== height
           || data.state !== (fullMatch ? 'ended' : 'playing') || /SwiftShader/.test(data.renderer)
           || (mode === 'msaa' && data.msaa !== 4)
           || (mode === 'webgpu' && data.presentation !== 'webgpu')) process.exitCode = 1;

@@ -4,7 +4,7 @@ import { buildPrimary, buildAction, buildMagazine } from '../weapons/WeaponGeome
 
 // Photograph the playable meshes once in a small studio rig. Reuse the game's
 // GL context, then release the render target before entering the match.
-export function photograph(renderer, id, albedo) {
+export function photograph(renderer, id, { albedo, detailRT }) {
   const batch = new GeometryBuilder();
   buildPrimary(batch, id);
   buildAction(batch, batch, id);
@@ -19,7 +19,9 @@ export function photograph(renderer, id, albedo) {
   camera.position.set(-2, 0.38, -0.57);
   camera.lookAt(0, 0, 0);
   const mat = new THREE.ShaderMaterial({
-    uniforms: { uAlbedo: { value: albedo } },
+    // The close-detail atlas alternates colour and surface slices.
+    uniforms: { uAlbedo: { value: detailRT?.texture ?? albedo } },
+    defines: detailRT ? { CLOSE_DETAIL: 1 } : {},
     vertexShader: `
       attribute vec3 aTint;
       attribute float aLayer;
@@ -40,7 +42,11 @@ export function photograph(renderer, id, albedo) {
       void main() {
         vec3 n = normalize(N);
         float grain = fract(sin(dot(floor(p * 2400.), vec3(12.23,43.13,91.01))) * 43758.5);
-        vec3 base = lookup.z >= 23. ? texture(uAlbedo, lookup).rgb * tint : pow(tint, vec3(1.18)) * mix(.29, .14, steel);
+        vec3 coords = lookup;
+        #ifdef CLOSE_DETAIL
+          coords.z = (lookup.z - 23.) * 2.;
+        #endif
+        vec3 base = lookup.z >= 23. ? texture(uAlbedo, coords).rgb * tint : pow(tint, vec3(1.18)) * mix(.29, .14, steel);
         vec3 light = vec3(.27, .31, .39) + max(0., dot(n, normalize(vec3(-.35,1.,.3)))) * vec3(1.65,1.5,1.3);
         float edge = pow(max(dot(n, normalize(vec3(.2,1.,-.15))),0.), 8.);
         float stripe = .5 + .5 * sin(p.z * 25. + p.y * 11.);

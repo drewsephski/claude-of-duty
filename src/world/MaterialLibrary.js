@@ -559,16 +559,19 @@ export class MaterialLibrary {
       stencilBuffer: false
     };
 
-    this._albedoRT = new THREE.WebGLArrayRenderTarget(size, size, LAYER_COUNT, opts);
+    // Pistol through shotgun (including the suit) live exclusively in the
+    // close-detail atlas when present. Keep logical layer IDs stable.
+    const detailLayers = this.closeDetail ? LAYER.SHOTGUN - LAYER.PISTOL + 1 : 0;
+    const commonLayers = LAYER_COUNT - detailLayers;
+    this._albedoRT = new THREE.WebGLArrayRenderTarget(size, size, commonLayers, opts);
     // Two filtered reads per opaque surface. Albedo A holds metalness,
     // surface RG holds normal XY, BA holds occlusion and roughness.
-    this._surfaceRT = new THREE.WebGLArrayRenderTarget(size, size, LAYER_COUNT, opts);
+    this._surfaceRT = new THREE.WebGLArrayRenderTarget(size, size, commonLayers, opts);
     const maskSize = this.closeDetail ? Math.max(768, size) : size;
     this._maskRT = new THREE.WebGLArrayRenderTarget(maskSize, maskSize, 3, { ...opts, format: THREE.RedFormat });
     this._targets = [this._albedoRT, this._surfaceRT, this._maskRT];
     if (this.closeDetail) {
-      const layers = (LAYER.SHOTGUN - LAYER.PISTOL + 1) * 2;
-      this.detailRT = new THREE.WebGLArrayRenderTarget(768, 768, layers, opts);
+      this.detailRT = new THREE.WebGLArrayRenderTarget(768, 768, detailLayers * 2, opts);
       this._targets.push(this.detailRT);
     }
     for (const rt of this._targets) {

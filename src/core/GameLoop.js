@@ -1,3 +1,5 @@
+import { MS_EPS } from './Time.js';
+
 /**
  * Fixed-step simulation (120 Hz) decoupled from rendering, with an
  * interpolation alpha handed to the renderer so visuals stay smooth at any
@@ -68,7 +70,9 @@ export class GameLoop {
   }
 
   service(now) {
-    if (!this.running || now - this._last < 15) return false;
+    // A render between two network deadlines may already have paid
+    // part of the next tick. Service only when a whole tick is due.
+    if (!this.running || now - this._last + MS_EPS < (this.fixedDt - this.accumulator) * 1000) return false;
     const start = performance.now();
     const steps = this._advance(now);
     this._extraSteps += steps;

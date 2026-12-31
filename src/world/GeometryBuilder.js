@@ -1,6 +1,19 @@
 import * as THREE from 'three';
 import { LAYER_SURFACE } from './MaterialLibrary.js';
 
+// Immutable meshes share their GPU buffers across draws, LOD switches and
+// rematches. Keep positions, normals, indices and bounds for CPU queries.
+// The game rebuilds the whole scene on context loss.
+function releaseMaterialData() {
+  this.array = null;
+}
+
+export function releaseAfterUpload(geometry) {
+  for (const key of ['uv', 'aTint', 'aLayer', 'aWear', 'aShelter', 'aBone', 'aBlend']) {
+    geometry.attributes[key]?.onUpload(releaseMaterialData);
+  }
+}
+
 /**
  * Accumulates world geometry into a single interleaved buffer with the
  * per-vertex layer / tint / wear attributes the world shader expects, and
@@ -400,7 +413,9 @@ export class GeometryBuilder {
     geo.setAttribute('aTint', compact ? halfAttribute(this.tint, 3) : new THREE.BufferAttribute(new Float32Array(this.tint), 3));
     geo.setAttribute('aWear', compact ? halfAttribute(this.wear, 1) : new THREE.BufferAttribute(new Float32Array(this.wear), 1));
     if (this.bone.length === this.vertexCount) {
-      geo.setAttribute('aBone', new THREE.BufferAttribute(new Float32Array(this.bone), 1));
+      // The shader consumes exact integer joint indices, without normalization.
+      const joints = this.bone.every(isLayerIndex) ? new Uint8Array(this.bone) : new Float32Array(this.bone);
+      geo.setAttribute('aBone', new THREE.BufferAttribute(joints, 1));
     }
     geo.setIndex(new THREE.BufferAttribute(
       this.vertexCount > 65535 ? new Uint32Array(this.index) : new Uint16Array(this.index), 1

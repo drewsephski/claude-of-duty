@@ -1,5 +1,5 @@
 // Self-contained browser sampler shared by Chrome and Safari.
-export async function sample({ frames, online, duration, block, fullMatch }) {
+export async function sample({ frames, online, duration, block, fullMatch, width = 2880, height = 1800 }) {
   const g = window.__game, h = window.__harness, graph = g.graph;
   const next = () => new Promise((resolve, reject) => {
     const prior = g.loop.frame;
@@ -109,6 +109,7 @@ export async function sample({ frames, online, duration, block, fullMatch }) {
   }
   initialDiscarded = loop.discarded ?? 0;
   startTime = g.match.elapsed;
+  window.startReplay?.();
   playing = true;
   for (let i = 0; target ? ticks < target : i < frames; i++) {
     if (fullMatch && g.state === 'ended') break;
@@ -136,9 +137,9 @@ export async function sample({ frames, online, duration, block, fullMatch }) {
     occluded += g.world.visibility?.occluded || 0;
     draws.push(graph.stats.drawCalls);
     triangles.push(graph.stats.triangles);
-    if (graph.renderWidth === 2880 && graph.renderHeight === 1800 &&
-        g.canvas.width === 2880 && g.canvas.height === 1800 &&
-        output().width === 2880 && output().height === 1800 && graph.renderScale === 1) native++;
+    if (graph.renderWidth === width && graph.renderHeight === height &&
+        g.canvas.width === width && g.canvas.height === height &&
+        output().width === width && output().height === height && graph.renderScale === 1) native++;
     if (window.checkpoint && frame.length % 1800 === 0) {
       window.checkpoint({ frames: frame.length, native, ticks, unfocused, hidden, ms: last - startRaf,
         intervals: frame.slice(-1800), cpu: prep.slice(-1800), traversal: window.traversal });
@@ -148,6 +149,7 @@ export async function sample({ frames, online, duration, block, fullMatch }) {
   window.finishStalls?.();
   g.input._markTrigger = edge;
   g.weapon.onFire = round;
+  window.endReplay?.();
   loop.update = update;
   loop.render = render;
   h.releaseAll();

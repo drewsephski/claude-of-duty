@@ -1,3 +1,4 @@
+import { tickDown } from '../core/Time.js';
 import { PassTimers } from '../render/gpu/Timers.js';
 import { setupWebGPU } from '../render/gpu/WebGPU.js';
 import { OnlineDuel } from '../net/OnlineDuel.js';
@@ -15,6 +16,7 @@ import { MaterialFactory } from '../render/Materials.js';
 import { FootContacts } from '../render/FootContacts.js';
 import { RenderGraph } from '../render/RenderGraph.js';
 import { NEST, POSTS } from '../world/Towers.js';
+import { releaseAfterUpload } from '../world/GeometryBuilder.js';
 import { World } from '../world/World.js';
 
 import { RigidWorld } from '../physics/RigidWorld.js';
@@ -285,7 +287,7 @@ export class Game {
 
     await loading.step(0.88, 'Building interface');
     this.hud = new HUD(this.uiRoot, this.nav);
-    this.menu = new Menu(this.uiRoot, { albedo: this.materialLibrary.albedo, audio: this.audio, renderer: this.renderer });
+    this.menu = new Menu(this.uiRoot, { surfaces: this.materialLibrary, audio: this.audio, renderer: this.renderer });
 
     this.scenes = {
       world: this.world.scene, transparent: this.combat.transparentScene,
@@ -390,21 +392,44 @@ export class Game {
     this.renderer.compile(this.combat.transparentScene, cam);
     this.renderer.compile(this.viewModel.root, cam);
     this.renderer.compile(this.viewModel.transparent, cam);
-    this._stageGeometry(this.viewModel.warmGeometry());
+    const vm = this.viewModel;
+    const weapons = [...vm.warmGeometry(), vm.grenadeMesh.geometry];
+    for (const geometry of weapons) releaseAfterUpload(geometry);
+    const props = [this.combat.casings, this.combat.mags, this.combat.grenadeBatch];
+    const ready = [this.renderer.compileAsync(vm.bodyMesh, cam), this.renderer.compileAsync(props[0].mesh, cam)];
     const district = [...this.world.meshes, ...this.world.shadowHulls];
     this._stageGeometry(district.map(mesh => mesh.geometry));
     if (canopy) {
       await compiled;
       this._stageGeometry([canopy.geometry], this.world.canopyShadow);
     }
+    await Promise.all(ready);
+    // A shadow-only draw uploads vertices but cannot prepare colour VAOs
+    // or the driver's colour pipeline. Use the actual scene format.
+    const color = this.graph.forward ? this.graph.hdrTarget : this.graph.gbuffer;
+    this._stageGeometry(weapons, vm.bodyMesh.material, color);
+    const previous = this.renderer.getRenderTarget();
+    try {
+      this.renderer.setRenderTarget(color);
+      this.renderer.render(vm.transparent, cam);
+      // Zero-instance draws bind the per-instance buffers without
+      // inventing live props or adding them to the physics world.
+      for (const { mesh } of props) {
+        mesh.visible = true;
+        this.renderer.render(mesh, cam);
+        mesh.visible = false;
+      }
+    } finally {
+      for (const { mesh } of props) mesh.visible = false;
+      this.renderer.setRenderTarget(previous);
+    }
   }
 
   // Compiling a material doesn't upload buffers outside the frustum.
   // Stage a triangle from every cell and each operator LOD before gameplay.
   // Three binds the complete buffers even for a limited draw range.
-  _stageGeometry(geometries, material = this.graph.shadows.material) {
+  _stageGeometry(geometries, material = this.graph.shadows.material, target = this.graph.shadows.target) {
     const renderer = this.renderer;
-    const { shadows } = this.graph;
     const group = new THREE.Group();
     const previous = renderer.getRenderTarget();
     const ranges = geometries.map(geometry => ({ ...geometry.drawRange }));
@@ -415,8 +440,8 @@ export class Game {
         mesh.frustumCulled = false;
         group.add(mesh);
       }
-      // The first shadow cascade is refreshed every frame.
-      renderer.setRenderTarget(shadows.target, 0);
+      // Both the close cascade and scene target clear before every view.
+      renderer.setRenderTarget(target, 0);
       renderer.render(group, this.camera);
     } finally {
       geometries.forEach((geometry, i) => geometry.setDrawRange(ranges[i].start, ranges[i].count));
@@ -432,9 +457,12 @@ export class Game {
       this.renderer.compile(character.mesh, this.camera);
       models.add(character.models);
     }
-    if (models.size) this._stageGeometry(
-      [...models].flatMap(({ near, far }) => [near, far]), characters[0].shadowMaterial
-    );
+    if (!models.size) return;
+    const geometries = [...models].flatMap(({ near, far }) => [near, far]);
+    for (const geometry of geometries) releaseAfterUpload(geometry);
+    this._stageGeometry(geometries, characters[0].shadowMaterial);
+    this._stageGeometry(geometries, characters[0].material,
+      this.graph.forward ? this.graph.hdrTarget : this.graph.gbuffer);
   }
 
   _wireCallbacks() {
@@ -828,7 +856,7 @@ export class Game {
       this.grenades.stow();
       this.grenades.update(dt, { firing: false });
       this.weapon.clearTrigger();
-      this.respawnTimer -= dt;
+      this.respawnTimer = tickDown(this.respawnTimer, dt);
       // A short beat so the kill registers, then the wait is the player's to
       // skip. Nobody wants to sit and watch a timer.
       const canSkip = this.respawnTimer <= this.match.respawnDelay - RESPAWN_SKIP_AFTER;
@@ -844,7 +872,7 @@ export class Game {
       this.player.applyDamage(999, null, 'fall');
     }
     this.playerTarget.sync(this.online ? this.player.leanBlend : 0);
-    this.weapon.update(dt, this.time);
+    this.weapon.update(dt, this.time, !this.online || this.online.hasFreshView());
     if (this.online) this.online.update(dt);
     else this.director.update(dt);
     this.rigid.step(dt);
@@ -869,6 +897,7 @@ export class Game {
     this.world.update(dt, this.time);
     this.graph.sky.update(dt, this.time);
     this.graph.updateSkyUniforms();
+    this.combat.presentProps(alpha);
     this.graph.setPointLights(this.combat.lights);
 
     // ------------------------------------------------------------ view

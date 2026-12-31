@@ -1,3 +1,4 @@
+import { shotTimeline } from './duel-latency.mjs';
 // Disposable same-machine WebRTC peers. Keep the original staged exchanges
 // for comparison. In traversal mode neither controller is ever relocated.
 export function installDuelScenario(options) {
@@ -16,15 +17,26 @@ export function installDuelScenario(options) {
   let sequence = 0, elapsed = 0, lastPresent = start, active = false;
   for (const [name,value] of Object.entries(d.metrics)) d.metrics[name] = typeof value === 'number' ? 0 : {};
 
+  const pending = new Map();
+  const mark = g.input._markTrigger, reject = d.reject.bind(d);
+  let pressed, receipt, movementStart;
+  g.input._markTrigger = function() { pressed = absolute(); mark.call(this); };
+  d.reject = (reason, local) => {
+    if (!local && receipt) receipt[3] = reason;
+    return reject(reason,local);
+  };
   const confirm = d.confirm.bind(d), receive = d.receive.bind(d);
   d.confirm = shot => {
     const fired = d.firedAt[shot % d.firedAt.length];
     if (fired) stats.confirmations.push(performance.now() - fired);
+    const info = pending.get(d.localLife + '/' + shot);
+    if (info && fired) info.confirmed = absolute();
     confirm(shot);
   };
   d.receive = packet => {
     if (packet.type === 'shot' && !packet.pellet) {
-      stats.incoming.push([key(packet), absolute()]);
+      receipt = [key(packet), absolute()];
+      stats.incoming.push(receipt);
       if (d.host && packet.seen >= 0 && packet.seenLife === d.localLife) {
         const age = (g.match.elapsed - packet.seen) * 1000;
         stats.rewindAges.push(age);
@@ -32,7 +44,13 @@ export function installDuelScenario(options) {
       }
     }
     if (packet.type === 'pose' && packet.life === d.remoteLife && packet.stamp < d.motion.latest) stats.reordered++;
-    return receive(packet);
+    if (packet.type === 'pose') movementStart = absolute();
+    const result = receive(packet);
+    if (receipt) {
+      receipt[2] = absolute();
+      receipt = null;
+    }
+    return result;
   };
   // Count only rays with an authoritative target. A valid trace stopped by
   // cover or spread is different from a packet denied before raycasting.
@@ -41,12 +59,18 @@ export function installDuelScenario(options) {
     stats.traces = { host: { rays: 0, damage: 0 }, guest: { rays: 0, damage: 0 } };
     g.combat.fireBullet = function(shot) {
       const target = shot.history?.target;
+      // In the range only, restore the target before each ray. The host
+      // still runs the real validation, ballistics and damage pipeline.
+      if (options.range) (shot.firstPerson ? d.rival : g.player).health = 100;
+      const protectedTarget = shot.firstPerson ? d.rival.spawnProtected : g.player.spawnProtect > 0;
       const hp = shot.firstPerson ? d.rival.health : g.player.health;
       const result = fire.call(this,shot);
       if (target) {
         const count = shot.firstPerson ? stats.traces.host : stats.traces.guest;
         count.rays++;
-        if ((shot.firstPerson ? d.rival.health : g.player.health) < hp) count.damage++;
+        const hit = (shot.firstPerson ? d.rival.health : g.player.health) < hp;
+        if (hit) count.damage++;
+        if (!shot.firstPerson && receipt) receipt[3] = hit ? 'damage' : protectedTarget ? 'protected' : 'no-damage';
       }
       return result;
     };
@@ -69,7 +93,8 @@ export function installDuelScenario(options) {
   }
   room.sendPose = pose => {
     const i = sequence++;
-    stats.sends.push([pose.stamp, absolute(), pose.life]);
+    const sample = [pose.stamp, absolute(), pose.life];
+    stats.sends.push(sample);
     if ((i * 47 + 17) % 100 < loss || (burst && i % 240 >= 180 && i % 240 < 180 + burst) ||
         (outage && !d.host && elapsed >= .6 && elapsed < .6 + outage / 1000)) {
       // The sender did send it. Include this network drop in the ping
@@ -80,6 +105,7 @@ export function installDuelScenario(options) {
     }
     const deliver = () => {
       if (room.round !== round) return false;
+      sample[3] = absolute();
       if (send(pose) !== false) return true;
       stats.refused++;
       return false;
@@ -90,22 +116,38 @@ export function installDuelScenario(options) {
   };
   room.send = packet => {
     if (room.round !== round) return reliable(packet);
+    let info;
     if (packet.type === 'shot' && !packet.pellet) {
-      stats.outgoing.push([key(packet), absolute()]);
+      info = { stamp: packet.stamp, view: packet.view, seen: packet.seen, seenLife: packet.seenLife,
+        present: performance.timeOrigin + lastPresent, press: pressed };
+      pressed = undefined;
+      pending.set(key(packet), info);
+      stats.outgoing.push([key(packet), absolute(), info]);
       stats.frameToShot.push(performance.now() - lastPresent);
     }
     if (packet.type === 'pose') stats.reliableAnchors++;
-    if (!base) return reliable(packet);
-    setTimeout(() => { if (room.round === round) reliable(packet); }, base);
+    const deliver = () => {
+      if (room.round !== round) return;
+      if (info) {
+        info.buffered = room.connection.dataChannel.bufferedAmount;
+        info.wire = absolute();
+      }
+      return reliable(packet);
+    };
+    if (!base) return deliver();
+    setTimeout(deliver, base);
   };
   const push = d.motion.push.bind(d.motion);
   d.motion.push = (...args) => {
     const accepted = push(...args);
-    if (accepted) stats.arrivals.push([args[0].stamp, absolute()]);
+    if (accepted) stats.arrivals.push([args[0].stamp, absolute(), movementStart]);
     return accepted;
   };
   const present = d.present.bind(d);
   const head = d.rival.position.clone(), lastHead = head.clone();
+  const root = head.clone(), lastRoot = head.clone(), velocity = head.clone(), lastVelocity = head.clone();
+  const steps = stats.steps = { ordinary: [], correction: [], staged: [], respawn: [] };
+  let reset = null, previousMs = 0, rootReady = false;
   let previous = -1, life = -1, held = 0, synthetic = 0;
   d.present = alpha => {
     present(alpha);
@@ -113,10 +155,27 @@ export function installDuelScenario(options) {
     if (active) stats.activeMs += ms;
     lastPresent = now;
     active = g.player.alive && !d.remotePaused && d.countdown <= 0;
-    if (!d.rival.alive) { life = -1; return; }
+    if (!d.rival.alive) { life = -1; reset = 'respawn'; return; }
+    root.lerpVectors(d.before, d.rival.position, alpha);
+    if (rootReady && d.remoteLife !== life) reset ??= 'respawn';
+    const kind = reset || (d.motion.recoveryEnd >= 0 || d.seen < 0 ? 'correction' : 'ordinary');
     d.rival.getEyePosition(head,alpha);
-    if (life === d.remoteLife) stats.maxStepCm = Math.max(stats.maxStepCm,100 * head.distanceTo(lastHead));
+    if (ms > 0 && rootReady) {
+      velocity.subVectors(root,lastRoot).multiplyScalar(1000/ms);
+      const step = 100 * root.distanceTo(lastRoot);
+      // Velocities describe the midpoints of two unequal intervals.
+      const acceleration = previousMs && !reset ? velocity.distanceTo(lastVelocity)*2000/(previousMs+ms) : null;
+      steps[kind].push([step,velocity.length(),acceleration,100 * head.distanceTo(lastHead)]);
+      lastVelocity.copy(velocity);
+    }
+    previousMs = !reset && rootReady ? ms : 0;
+    rootReady = true;
+    lastRoot.copy(root);
+    if (!reset && life === d.remoteLife) stats.maxStepCm = Math.max(stats.maxStepCm,100 * head.distanceTo(lastHead));
     else { previous = -1; held = synthetic = 0; }
+    // A staged relocation reaches the receiver several frames after
+    // the controller moves. Keep the entire transition in its own group.
+    if (d.motion.sampled && d.seen >= 0) reset = null;
     life = d.remoteLife;
     lastHead.copy(head);
     if (d.seen < 0) {
@@ -140,7 +199,9 @@ export function installDuelScenario(options) {
     elapsed = tick / 120;
     const phase = tick % 720;
     const attack = (Math.floor(tick / 720) % 2 === 0) === d.host;
-    if (!phase) {
+    if (!tick || (!options.range && !phase)) {
+      reset = 'staged';
+      life = -1;
       h.releaseAll();
       const side = d.host ? -1 : 1;
       d.position.set(-side * 1.5, .12, -18);
@@ -155,6 +216,15 @@ export function installDuelScenario(options) {
       g.player.pitch = -.10;
     }
     if (!g.player.alive) { h.releaseAll(); return; }
+    if (options.range) {
+      // Sustained simultaneous carbine fire in the clear lane. No further
+      // teleports, no rewrites of history or network state.
+      g.weapon.ammo = g.weapon.spec.magSize;
+      if (d.motion.latest >= 0) h.aimAtEnemy();
+      h.ads(true);
+      h.fire(tick >= 150 && tick % 180 < 150 && tick < options.range - 90);
+      return;
+    }
     if (phase > 36 && phase < 250 && d.motion.latest >= 0) h.aimAtEnemy();
     h.key('KeyA', phase >= 38 && phase < 65);
     h.key('KeyD', phase >= 65 && phase < 92);
@@ -170,6 +240,8 @@ export function installDuelScenario(options) {
     h.key('KeyB', grenade && phase === 575);
   };
   window.duelReport = () => {
+    g.input._markTrigger = mark;
+    d.reject = reject;
     g.combat.fireBullet = fire;
     g.loop._tick = tick;
     room.send = reliable;
@@ -202,12 +274,21 @@ export function summarizeDuel(samples, stats) {
       if (!a || a[2] !== life || stamp < a[0]) { own.unmatched++; continue; }
       let sent = a[1];
       if (stamp > a[0]) {
-        if (!b || b[2] !== life || b[0] - a[0] > .1) { own.unmatched++; continue; }
+        if (!b || b[2] !== life || b[0] - a[0] > .1 + 1e-9) { own.unmatched++; continue; }
         sent += (stamp - a[0]) / (b[0] - a[0]) * (b[1] - a[1]);
       }
       (repeat ? repeated : motion).push(now - sent);
       all.push(now - sent);
     }
+    if (own.steps) {
+      own.root = {};
+      for (const [kind, steps] of Object.entries(own.steps)) {
+        own.root[kind] = { cm: summary(steps.map(s=>s[0])), metresPerSecond: summary(steps.map(s=>s[1])),
+          acceleration: summary(steps.map(s=>s[2]).filter(Number.isFinite)), headCm: summary(steps.map(s=>s[3])) };
+      }
+      delete own.steps;
+    }
+    own.shots = shotTimeline(own,peer,summary);
     own.poseHz = own.sends.length / own.seconds;
     own.activeHz = own.activeMs ? 1000 * (own.sends.length - own.refused) / own.activeMs : null;
     own.lossFraction = own.dropped / Math.max(1, own.sends.length - own.refused);

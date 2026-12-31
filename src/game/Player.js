@@ -1,3 +1,4 @@
+import { tickDown } from '../core/Time.js';
 import { LEAN_DROP, LEAN_OFFSET } from './Lean.js';
 import * as THREE from 'three';
 import { CharacterController } from '../physics/CharacterController.js';
@@ -209,7 +210,7 @@ export class Player {
     this.simTime = time;
     this._prevPosition.copy(this.controller.position);
     this.timeSinceFire += dt;
-    this.spawnProtect = Math.max(0, this.spawnProtect - dt);
+    this.spawnProtect = Math.max(0, tickDown(this.spawnProtect, dt));
 
     if (!this.alive) {
       this.deathAge += dt;

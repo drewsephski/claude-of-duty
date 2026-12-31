@@ -24,7 +24,7 @@ const BIND_ORDER = [
 ];
 
 export class Menu {
-  constructor(root, { audio, renderer, albedo }) {
+  constructor(root, { audio, renderer, surfaces }) {
     this.root = root;
     this.audio = audio;
     this.el = document.createElement('div');
@@ -54,7 +54,7 @@ export class Menu {
     deployment.className = 'loadout';
     this.el.prepend(deployment);
     this.loadout = new Loadout(deployment, {
-      renderer, audio, albedo,
+      renderer, audio, surfaces,
       deploy: () => {
         this.audio?.playUI('click');
         this.onStart?.();

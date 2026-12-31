@@ -289,14 +289,26 @@ vec4 aerialPerspective(float dist, vec3 viewDir){
 }
 `;
 
+// Keep shading decisions in logical layer space. Only adjust sampling.
+const GLSL_COMMON_LAYER = /* glsl */`
+float commonLayer(float layer) {
+#ifdef COMPACT_SURFACES
+  return layer > 27. ? layer - 5. : layer;
+#else
+  return layer;
+#endif
+}
+`;
+
 export const CANOPY_DEPTH = /* glsl */`
 precision highp float;
 uniform highp sampler2DArray uAlbedoArray;
+${GLSL_COMMON_LAYER}
 in vec2 vUv;
 in float vLayer;
 layout(location = 0) out vec4 outDepth;
 void main(){
-  if(texture(uAlbedoArray, vec3(vUv, vLayer)).a < .38) discard;
+  if(texture(uAlbedoArray, vec3(vUv, commonLayer(vLayer))).a < .38) discard;
   outDepth = vec4(gl_FragCoord.z, 0., 0., 1.);
 }
 `;
@@ -383,6 +395,7 @@ void main(){
 `;
 
 export const GLSL_SURFACE_MAPS = /* glsl */`
+${GLSL_COMMON_LAYER}
 #ifdef CLOSE_DETAIL
 uniform sampler2DArray uCloseDetail;
 #endif
@@ -401,8 +414,8 @@ void readSurface(float layer, out vec4 color, out vec4 surface) {
     return;
   }
 #endif
-  color = texture(uAlbedoArray, vec3(vUv, layer));
-  surface = texture(uSurfaceArray, vec3(vUv, layer));
+  color = texture(uAlbedoArray, vec3(vUv, commonLayer(layer)));
+  surface = texture(uSurfaceArray, vec3(vUv, commonLayer(layer)));
 }
 
 vec3 perturbNormal(vec3 N, vec2 texcoord, vec3 mapN){
@@ -599,16 +612,18 @@ void main(){
   TileBlend tb = tileBlend(vUv, regular || viewDist > 55.);
   vec4 alb, surface;
 #ifdef FOLIAGE
-  alb = texture(uAlbedoArray, vec3(vUv, layer));
+  alb = texture(uAlbedoArray, vec3(vUv, commonLayer(layer)));
   if (alb.a < .38) discard;
-  surface = textureGrad(uSurfaceArray, vec3(vUv, layer), tb.dx, tb.dy);
-  vec3 orm = vec3(1., .91, 0.);
+  surface = textureGrad(uSurfaceArray, vec3(vUv, commonLayer(layer)), tb.dx, tb.dy);
+  // Use the scan's cavity and finish channels without treating the
+  // alpha cutout as metalness. Keep the rough, transmitting leaf BRDF.
+  vec3 orm = vec3(mix(1., surface.b, .4), mix(.91, surface.a, .22), 0.);
 #else
   if (uForward || uViewmodelLight > 0.) {
     readSurface(layer, alb, surface);
   } else {
-    alb = tiled(uAlbedoArray, tb, layer);
-    surface = tiled(uSurfaceArray, tb, layer);
+    alb = tiled(uAlbedoArray, tb, commonLayer(layer));
+    surface = tiled(uSurfaceArray, tb, commonLayer(layer));
   }
   vec3 orm = vec3(surface.ba, alb.a);
 #endif

@@ -1,3 +1,4 @@
+import { TIME_EPS } from '../core/Time.js';
 import { MathUtils, Vector3 } from 'three';
 
 // Times are in the sender's simulation clock. The cursor follows that clock
@@ -30,7 +31,7 @@ export class MotionBuffer {
   // life. Queued packets may arrive together after a main-thread stall.
   // An old packet cannot reset the time budget for the next one.
   plausible(stamp, arrival) {
-    return !Number.isFinite(this.clockOffset) || stamp <= arrival - this.clockOffset + .45;
+    return !Number.isFinite(this.clockOffset) || stamp <= arrival - this.clockOffset + .45 + TIME_EPS;
   }
 
   push(frame, arrival, path = null) {
@@ -44,7 +45,7 @@ export class MotionBuffer {
     if (!held) {
       this.position.fromArray(frame.p);
       this.cursor = stamp;
-    } else if (gap > .1 && !path && this.frames.length === 1 && this.cursor === this.latest &&
+    } else if (gap > .1 + TIME_EPS && !path && this.frames.length === 1 && this.cursor === this.latest &&
         unchangedAtRest(held, frame)) {
       // A fresh, identical stationary pose needs no synthetic traversal.
       // Break the presentation timestamp pair so no shot can cite an
@@ -53,7 +54,7 @@ export class MotionBuffer {
       this.cursor = stamp;
       this.sourceStamp = this.recoveryEnd = -1;
       this.correction = 0;
-    } else if (gap > .1 || path || (this.recoveryEnd < 0 && stamp - this.cursor > .34)) {
+    } else if (gap > .1 + TIME_EPS || path || (this.recoveryEnd < 0 && stamp - this.cursor > .34 + TIME_EPS)) {
       this.recover(frame, path);
     } else {
       const variation = Math.abs(arrival - this.arrival - gap);
@@ -64,8 +65,8 @@ export class MotionBuffer {
       this.jitter += .12 * (Math.min(variation, .08) - this.jitter);
       // Reordering often produces both a jitter spike and a skipped stamp.
       // Reserve for the larger interruption, without charging for it twice.
-      const reserve = Math.max(1.4 * this.jitter, this.lossReserve);
-      this.delay = MathUtils.clamp(1.1 * this.interval + reserve, .018, .1);
+      const reserve = Math.max(1.05 * this.jitter, this.lossReserve);
+      this.delay = MathUtils.clamp(this.interval + reserve, .015, .1);
     }
     this.clockOffset = Math.min(this.clockOffset, arrival - stamp);
     this.latest = stamp;
@@ -101,7 +102,10 @@ export class MotionBuffer {
     this.correction = length;
     // Retiming accounts for all acceleration on the unobserved route.
     // Do not multiply this speed by the backlog playback rate as well.
-    const duration = Math.min(frame.stamp - this.cursor, Math.max(.12, length / RECOVERY_SPEED));
+    // Use a gentler 13 m/s bridge for short gaps. A fixed 120 ms
+    // minimum held even a small correction out of rewind for 14 ticks.
+    const bridge = MathUtils.clamp(length / 13, .05, .12);
+    const duration = Math.min(frame.stamp - this.cursor, Math.max(bridge, length / RECOVERY_SPEED));
     this.cursor = frame.stamp - duration;
     this.recoveryEnd = frame.stamp;
     this.delay = Math.max(this.delay, .06);
@@ -121,14 +125,14 @@ export class MotionBuffer {
   sample(dt) {
     const frames = this.frames;
     if (!frames.length) return null;
-    // Reserve a couple of packets for jitter. Hold the last known point if
+    // Reserve one delivery interval plus observed jitter. Hold the last known point if
     // the link stalls, so extrapolation cannot carry a player through cover.
     const error = this.latest - this.cursor - this.delay;
     let rate = 1 + MathUtils.clamp(error * 5, -.12, .15);
     if (this.recoveryEnd >= 0) {
       // Once real samples resume, spend the remaining speed budget draining
       // the backlog, easing back to sender speed over the last few packets.
-      rate = this.cursor < this.recoveryEnd ? 1 : 1 + MathUtils.clamp(error * 16, 0, 1.12);
+      rate = this.cursor < this.recoveryEnd ? 1 : 1 + MathUtils.clamp(error * 22, 0, 1.16);
     }
     let next = Math.min(this.latest, this.cursor + dt * rate);
     if (this.recoveryEnd >= 0 && frames.length > 1) {
@@ -144,6 +148,9 @@ export class MotionBuffer {
         budget -= cost;
       }
     }
+    // Snap only to a real packet, never stamp an inferred route as real.
+    if (Math.abs(next - this.recoveryEnd) <= TIME_EPS) next = this.recoveryEnd;
+    if (this.latest - next <= TIME_EPS) next = this.latest;
     this.cursor = next;
     while (frames.length > 1 && frames[1].stamp <= this.cursor) frames.shift();
     const a = frames[0], b = frames[1] ?? a;
@@ -155,7 +162,7 @@ export class MotionBuffer {
     this.position.fromArray(a.p).lerp(end.fromArray(b.p), t);
     // Match velocity at packet boundaries when possible. Monotone tangents
     // prevent a wall stop or sudden reversal from overshooting either sample.
-    if (this.recoveryEnd < 0 && a !== b && a.v && b.v && b.stamp - a.stamp <= .1) {
+    if (this.recoveryEnd < 0 && a !== b && a.v && b.v && b.stamp - a.stamp <= .1 + TIME_EPS) {
       for (let i = 0; i < 3; i++) {
         const distance = b.p[i] - a.p[i];
         if (Math.abs(distance) < 1e-5) continue;

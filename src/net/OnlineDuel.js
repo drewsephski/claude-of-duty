@@ -1,3 +1,4 @@
+import { TIME_EPS, MS_EPS, tickDown } from '../core/Time.js';
 import * as THREE from 'three';
 import { CharacterRig } from '../game/CharacterRig.js';
 import { createHitboxes, poseHitboxes } from '../game/Character.js';
@@ -42,6 +43,8 @@ export class OnlineDuel {
     this.barrel = new THREE.Vector3();
     this.direction = new THREE.Vector3();
     this.before = new THREE.Vector3();
+    this.rigVelocity = new THREE.Vector3();
+    this.viewLife = -1;
     this.lastSent = this.lastSendTime = -1;
     this.nextSendTime = 0;
     this.nextRequest = this.nextResponse = 0;
@@ -81,11 +84,17 @@ export class OnlineDuel {
     room.send({ type: 'ready', gun: game.weapon.spec.id });
     // Service simulation only when rAF is falling behind and the main thread
     // is available. Never queue snapshots for steps within a catch-up burst.
-    this.pulse = setInterval(() => this.service(performance.now()), 1000 / 60);
+    const pulse = () => {
+      this.service(performance.now());
+      if (this.pulse !== null) this.pulse = setTimeout(pulse, this.pulseDelay(performance.now()));
+    };
+    this.pulse = setTimeout(pulse, 17);
   }
 
   spawnRival(point) {
     this.position.copy(point);
+    this.before.copy(point);
+    this.rigVelocity.set(0, 0, 0);
     this.remoteProtected = 1.25;
     this.remoteRegen = 0;
     this.nextShot = this.nextPellet = this.shotNumber = 0;
@@ -118,7 +127,7 @@ export class OnlineDuel {
       if (!this.status.dataset.loadout) {
         this.status.dataset.loadout = 'You  /  ' + this.game.weapon.spec.model + '     VS     ' + this.loadout.model + '  /  Friend';
       }
-      this.countdown -= dt;
+      this.countdown = tickDown(this.countdown, dt);
     }
     if (text !== this.status.textContent) {
       this.status.textContent = text;
@@ -170,11 +179,30 @@ export class OnlineDuel {
     }
   }
 
+  posePeriod() {
+    return 1000 / (this.room.binaryMotion && this.room.motion?.readyState === 'open' ? 60 : 40);
+  }
+
+  poseDue(now, period) {
+    return now - this.lastSendTime >= period * .6 - MS_EPS &&
+      (this.lastSent < 0 || now >= this.nextSendTime - period * .24 - MS_EPS);
+  }
+
+  pulseDelay(now) {
+    // Follow the last successful send, not a free-running 16 ms interval.
+    // On healthy displays rAF gets first refusal. Avoid polling dead peers.
+    const { loop, state, player } = this.game;
+    if (state !== 'playing' || !player.alive || this.remotePaused || this.countdown > 0) return 50;
+    const deadline = loop.smoothedFrameMs < 20 ? Math.max(this.nextSendTime, loop._lastFrame + 24) : this.nextSendTime;
+    return Math.max(4, Math.ceil(deadline - now - MS_EPS));
+  }
+
   service(now) {
     const { loop, state } = this.game;
-    if (state !== 'playing' || this.remotePaused || this.countdown > 0 ||
+    const period = this.posePeriod();
+    if (state !== 'playing' || !this.game.player.alive || this.remotePaused || this.countdown > 0 ||
         (loop.smoothedFrameMs < 20 && now - loop._lastFrame < 24) ||
-        now - this.lastSendTime < 15 || !loop.service(now)) return;
+        !this.poseDue(now, period) || !loop.service(now)) return;
     this.metrics.serviced++;
     this.game.input.endFrame();
     this.game._steppedThisFrame = false;
@@ -192,6 +220,7 @@ export class OnlineDuel {
       match.elapsed += seconds;
       match.timeLeft = Math.max(0, match.timeLeft - seconds);
     }
+    this.viewLife = -1;
     this.seen = -1;
     this.presented = null;
   }
@@ -200,14 +229,12 @@ export class OnlineDuel {
     const { player, match, weapon } = this.game;
     if (!player.alive || !match.elapsed || this.remotePaused || match.ended || this.countdown > 0) return;
     const now = performance.now();
-    const fast = this.room.binaryMotion && this.room.motion?.readyState === 'open';
     // Pace transport in wall time. A 16/17/17 ms display cadence can
     // alternate one and three simulation ticks per frame. Requiring two
     // ticks since the last send loses a third of the available updates.
-    const period = 1000 / (fast ? 60 : 40);
+    const period = this.posePeriod();
     const deadline = this.lastSent < 0 ? now : this.nextSendTime;
-    if (!reliable && (match.elapsed <= this.lastSent || now - this.lastSendTime < period * .6 ||
-        now < deadline - period * .24)) return;
+    if (!reliable && (match.elapsed <= this.lastSent || !this.poseDue(now, period))) return;
     const pose = {
       type: 'pose', life: this.localLife, stamp: match.elapsed, p: player.position.toArray(),
       v: player.velocity.toArray(), sliding: player.sliding, sprinting: player.sprinting,
@@ -220,7 +247,7 @@ export class OnlineDuel {
     else if (this.room.sendPose(pose) === false) return;
     // Preserve phase through small scheduling errors. A long stall or a
     // reliable resync starts a fresh period, never a burst of overdue poses.
-    this.nextSendTime = (reliable || now > deadline + period * .5 ? now : deadline) + period;
+    this.nextSendTime = (reliable || now > deadline + period * .5 + MS_EPS ? now : deadline) + period;
     this.lastSent = match.elapsed;
     this.lastSendTime = now;
     this.metrics.sent++;
@@ -251,6 +278,11 @@ export class OnlineDuel {
 
   present(alpha) {
     const { player } = this.game;
+    // Player.updateView interpolates the eye between these two ticks.
+    // Retain its time until another camera is submitted, even when the
+    // network pulse advances the simulation between rendered frames.
+    this.viewLife = player.alive ? this.localLife : -1;
+    this.viewStamp = Math.max(0, this.game.match.elapsed - (1 - alpha) * this.game.loop.fixedDt);
     const shield = player.alive && player.spawnProtect > 0 && this.countdown <= 0;
     if (this.protection.hidden === shield) this.protection.hidden = !shield;
     if (shield) this.protection.style.setProperty('--remaining', String(player.spawnProtect / 1.25));
@@ -271,6 +303,12 @@ export class OnlineDuel {
     this.rival.spawnProtected = false;
   }
 
+  hasFreshView() {
+    const age = this.game.match.elapsed - this.viewStamp;
+    return this.viewLife === this.localLife && this.viewStamp >= 0 &&
+      age >= -TIME_EPS && age <= .1 + TIME_EPS;
+  }
+
   fire(origin, direction, pellet) {
     this.game.player.spawnProtect = 0;
     if (!pellet) {
@@ -278,13 +316,16 @@ export class OnlineDuel {
       this.firedAt[this.game.weapon.totalShots % this.firedAt.length] = performance.now();
     }
     const age = this.poseAge();
-    const valid = this.rival.alive && this.seen >= 0 && this.motion.latest - this.seen + age <= .21;
+    const fresh = this.hasFreshView();
+    const valid = fresh && this.rival.alive && this.seen >= 0 && this.motion.latest - this.seen + age <= .21 + TIME_EPS;
     this.room.send({
       type: 'shot', shot: this.game.weapon.totalShots, life: this.localLife, p: origin.toArray(), d: direction.toArray(),
+      view: fresh ? this.viewStamp : -1,
       stamp: this.game.match.elapsed, seen: valid ? this.seen : -1, seenLife: this.remoteLife,
       gun: this.game.weapon.spec.id, pellet
     });
     if (!this.rival.alive) return this.reject('target-dead', true);
+    if (!fresh) return this.reject('stale-view', true);
     if (!valid) return this.reject(this.seen < 0 ? 'unconfirmed-pose' : 'stale-target', true);
     return this.presented;
   }
@@ -298,20 +339,21 @@ export class OnlineDuel {
         !vector(data.d, 1.01) || !inArena(data.p)) return;
     // Reject replays and impossible clock jumps in the shooter's clock.
     // Movement can arrive before or after a reliable shot on a different stream.
-    if (this.motion.latest >= 0 && Math.abs(data.stamp - this.motion.latest) > .75) return this.reject('clock');
+    if (this.motion.latest >= 0 && Math.abs(data.stamp - this.motion.latest) > .75 + TIME_EPS) return this.reject('clock');
     if (!Number.isFinite(data.seen) || (data.seen < 0 && data.seen !== -1)) return;
-    if (this.host && data.seen > game.match.elapsed) return this.reject('future');
+    if (this.host && data.seen > game.match.elapsed + TIME_EPS) return this.reject('future');
     const origin = this.eye.fromArray(data.p);
     const direction = this.direction.fromArray(data.d);
     if (direction.lengthSq() < .98 || direction.lengthSq() > 1.02) return;
     if (!data.pellet) {
       // Validate against firing time so bunched arrivals don't eat rounds.
       if (data.shot <= this.shotNumber) return this.reject('duplicate');
-      if (!validOrigin(origin, data.stamp, this.poses, this.position, game.world.bvh)) return this.reject('origin');
-      if (data.stamp < this.nextShot - 1e-6) { this.nextPellet = 0; return this.reject('cadence'); }
+      if (!validOrigin(origin, data.stamp, this.poses, this.position, game.world.bvh, data.view)) return this.reject('origin');
+      if (data.stamp < this.nextShot - TIME_EPS) { this.nextPellet = 0; return this.reject('cadence'); }
       this.nextPellet = 1;
       this.nextShot = data.stamp + 60 / gun.rpm - 1 / 120;
       this.shotStamp = data.stamp;
+      this.shotView = data.view;
       this.shotSeen = data.seen;
       this.shotSeenLife = data.seenLife;
       this.shotOrigin.copy(origin);
@@ -324,7 +366,7 @@ export class OnlineDuel {
       game.audio.playGunshot(origin, { firstPerson: false });
       rival.rig.addRecoil(gun.recoil);
     } else {
-      if (this.gun !== gun || this.shotNumber !== data.shot || this.shotStamp !== data.stamp ||
+      if (this.gun !== gun || this.shotNumber !== data.shot || this.shotStamp !== data.stamp || this.shotView !== data.view ||
           this.nextPellet !== data.pellet || data.seen !== this.shotSeen ||
           data.seenLife !== this.shotSeenLife || !origin.equals(this.shotOrigin)) return this.reject('pellet');
       this.nextPellet++;
@@ -336,10 +378,10 @@ export class OnlineDuel {
     if (this.host) {
       if (game.player?.alive === false) return this.reject('target-dead');
       if (data.seenLife !== this.localLife) return this.reject('life');
-      if (data.seen < 0 || game.match.elapsed - data.seen > rewindLimit(this.room.ping) + 1e-6) {
+      if (data.seen < 0 || game.match.elapsed - data.seen > rewindLimit(this.room.ping) + TIME_EPS) {
         return this.reject('stale-target');
       }
-      if (this.poseAge() > .21 || Math.abs(data.stamp - this.motion.latest) > .21) return this.reject('stale-shooter');
+      if (this.poseAge() > .21 + TIME_EPS || Math.abs(data.stamp - this.motion.latest) > .21 + TIME_EPS) return this.reject('stale-shooter');
     }
     const history = this.history?.at(data.seen, game.match.elapsed, this.localLife, this.room.ping);
     if (this.host && !history) return this.reject('history');
@@ -410,7 +452,7 @@ export class OnlineDuel {
         const drift = estimate - game.match.timeLeft;
         game.match.timeLeft += Math.abs(drift) > .5 ? drift : .1 * drift;
       }
-    } else if (this.countdown > .25) return;
+    } else if (this.countdown > .25 + TIME_EPS) return;
     else if (data.type === 'shot') this.receiveShot(data);
     else if (data.type === 'grenade' && this.grenades > 0 && inArena(data.p) && vector(data.v, 36)) {
       const position = new THREE.Vector3().fromArray(data.p);
@@ -453,7 +495,7 @@ export class OnlineDuel {
     }
     if (!rival.alive) {
       rival.update(dt);
-      if (this.host && (this.redeploy -= dt) <= 0) {
+      if (this.host && (this.redeploy -= dt) <= TIME_EPS) {
         const point = game.world.duel.spawn(game.rng, game.playerTarget);
         this.remoteLife++;
         this.spawnRival(point);
@@ -461,7 +503,7 @@ export class OnlineDuel {
       }
       return;
     }
-    this.remoteProtected -= dt;
+    this.remoteProtected = tickDown(this.remoteProtected, dt);
     rival.spawnProtected = this.remoteProtected > 0;
     if ((this.remoteRegen -= dt) <= 0) rival.health = Math.min(100, rival.health + game.player.regenRate * dt);
     this.previousCursor = this.motion.sourceStamp;
@@ -471,8 +513,13 @@ export class OnlineDuel {
     if (pose.cursor === pose.latest) this.metrics.held++;
     this.before.copy(rival.position);
     rival.position.copy(pose.position);
-    rival.velocity.subVectors(rival.position, this.before).multiplyScalar(1 / dt).clampLength(0, 10);
-    if (pose.hasVelocity) rival.velocity.lerp(pose.velocity, .72).clampLength(0, 10);
+    // Filter gait, never the root or the rewind cursor. A held packet
+    // settles towards rest and retimed routes cannot drive a 17 m/s gait.
+    const gait = this.rigVelocity.subVectors(rival.position, this.before).multiplyScalar(1 / dt);
+    if (pose.hasVelocity) gait.lerp(pose.velocity, .72);
+    gait.clampLength(0, pose.hasVelocity ? 10 : 8);
+    rival.velocity.lerp(gait, 1 - Math.exp(-dt * (pose.hasVelocity ? 65 : 32)));
+    rival.velocity.y = gait.y;
     rival.update(dt, {
       yaw: pose.yaw, pitch: pose.pitch, peek: pose.lean,
       grounded: pose.grounded, sliding: pose.sliding, sprinting: pose.sprinting,
@@ -504,7 +551,8 @@ export class OnlineDuel {
   }
 
   dispose(rematch = false) {
-    clearInterval(this.pulse);
+    clearTimeout(this.pulse);
+    this.pulse = null;
     this.game.combat.previewOnly = false;
     this.status.remove();
     this.protection.remove();
