@@ -9,6 +9,7 @@ const check = (root, label) => {
     const p = geo.attributes.position.array;
     const nrm = geo.attributes.normal.array;
     const idx = geo.index.array;
+    if (!p || !nrm || !idx) throw new Error('Reload with ?inspectGeometry=1 before checking winding.');
     let vol = 0, agree = 0, disagree = 0;
     for (let i = 0; i < idx.length; i += 3) {
       const a = idx[i] * 3, b = idx[i + 1] * 3, c = idx[i + 2] * 3;

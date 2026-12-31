@@ -2,16 +2,25 @@ import * as THREE from 'three';
 import { LAYER_SURFACE } from './MaterialLibrary.js';
 
 // Immutable meshes share their GPU buffers across draws, LOD switches and
-// rematches. Keep positions, normals, indices and bounds for CPU queries.
+// rematches. Keep bounds for culling. Collision has its own triangle soup.
 // The game rebuilds the whole scene on context loss.
-function releaseMaterialData() {
+function releaseAttributeData() {
   this.array = null;
 }
 
 export function releaseAfterUpload(geometry) {
   for (const key of ['uv', 'aTint', 'aLayer', 'aWear', 'aShelter', 'aBone', 'aBlend']) {
-    geometry.attributes[key]?.onUpload(releaseMaterialData);
+    geometry.attributes[key]?.onUpload(releaseAttributeData);
   }
+}
+
+// Only immutable district cells. Call after the lighting bake and before
+// WebGL staging. Shared attributes can be dropped on their first upload,
+// but each cell has a distinct index buffer and must upload it separately.
+export function releaseDistrictAfterUpload(geometry) {
+  geometry.attributes.position.onUpload(releaseAttributeData);
+  geometry.attributes.normal.onUpload(releaseAttributeData);
+  geometry.index.onUpload(releaseAttributeData);
 }
 
 /**

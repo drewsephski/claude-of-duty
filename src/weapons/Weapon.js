@@ -282,15 +282,18 @@ export class Weapon {
 
     // stance and stability scale how much of the pattern reaches the view
     const adsScale = 1 - this.player.adsBlend * 0.30;
-    const crouchScale = this.player.crouched ? 0.82 : 1;
+    const crouchScale = THREE.MathUtils.lerp(1, .82, this.stance);
     const moveScale = 1 + Math.min(this.player.speedNorm, 1) * 0.28;
     const kick = adsScale * crouchScale * moveScale * this.spec.recoil;
 
     // Resolve the shot before its kick moves the point of aim.
     this.onFire?.();
     const origin = this.player.aimOrigin(_origin);
+    const spread = this.currentSpread();
+    this._aimBasis();
+    const rotation = this.spec.pellets > 1 ? this.rng.next() * Math.PI * 2 : 0;
     for (let i = 0; i < this.spec.pellets; i++) {
-      const direction = this._shotDirection();
+      const direction = this._shotDirection(spread, i, rotation);
       const history = this.onRound?.(origin, direction, i);
       this.combat.fireBullet({
         origin, direction, history, owner: this.owner,
@@ -324,6 +327,8 @@ export class Weapon {
     else this.combat.ejectCasing(this.vm.ejectWorld, this.vm.ejectDirWorld, this.player.velocity);
   }
 
+  get stance() { return THREE.MathUtils.clamp(this.player.stanceBlend, 0, 1); }
+
   /** Current aim cone, in radians. */
   currentSpread() {
     const p = this.player;
@@ -336,32 +341,39 @@ export class Weapon {
       s += air * this.spec.spreadAir * (1 - p.adsBlend * .35);
     }
     // The accuracy bonus follows the same spring as the capsule and sights.
-    s *= THREE.MathUtils.lerp(1, this.spec.spreadCrouch, THREE.MathUtils.clamp(p.stanceBlend, 0, 1));
+    s *= THREE.MathUtils.lerp(1, this.spec.spreadCrouch, this.stance);
     s += this.spread * (1 - p.adsBlend * 0.35);
     return Math.min(s, this.spec.spreadMax * 2);
   }
 
-  _shotDirection() {
+  _aimBasis() {
     // Use the displayed breathing, lean and recoil in every game mode.
     // Apply the pre-click part of an unpresented flick to this ray only.
     const dir = this.aimCamera
-      ? _dir.set(0, 0, -1).applyQuaternion(this.aimCamera.quaternion)
-      : this.player.forward(_dir);
+      ? _axis.set(0, 0, -1).applyQuaternion(this.aimCamera.quaternion)
+      : this.player.forward(_axis);
     if (this.lookX || this.lookY) {
       const yaw = Math.atan2(-dir.x, -dir.z) - this.lookX;
       const pitch = THREE.MathUtils.clamp(Math.asin(THREE.MathUtils.clamp(dir.y, -1, 1))
         - this.lookY, -Math.PI / 2 + .015, Math.PI / 2 - .015);
       dir.set(-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch));
     }
-    const spread = this.currentSpread();
+    _right.set(dir.z, 0, -dir.x);
+    if (_right.lengthSq() < 1e-6) _right.set(1, 0, 0);
+    _right.normalize();
+    _up.crossVectors(_right, dir).normalize();
+  }
+
+  _shotDirection(spread, pellet, rotation) {
+    const dir = _dir.copy(_axis);
     if (spread > 1e-5) {
-      // uniform disc in the aim plane, not a gaussian: the cone edge is a real limit
-      const a = this.rng.next() * Math.PI * 2;
-      const r = Math.sqrt(this.rng.next()) * spread;
-      _right.set(dir.z, 0, -dir.x);
-      if (_right.lengthSq() < 1e-6) _right.set(1, 0, 0);
-      _right.normalize();
-      _up.crossVectors(_right, dir).normalize();
+      // One sample per equal-area ring. Rotate the whole pattern per
+      // trigger and jitter the golden-angle spacing to avoid a fixed star.
+      // A single projectile keeps the original uniform disc and RNG order.
+      const count = this.spec.pellets;
+      const a = count === 1 ? this.rng.next() * Math.PI * 2
+        : rotation + pellet * GOLDEN_ANGLE + (this.rng.next() - .5) * .7;
+      const r = Math.sqrt((pellet + this.rng.next()) / count) * spread;
       dir.addScaledVector(_right, Math.cos(a) * r);
       dir.addScaledVector(_up, Math.sin(a) * r);
       dir.normalize();
@@ -383,6 +395,8 @@ export class Weapon {
 }
 
 const _origin = new THREE.Vector3();
+const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+const _axis = new THREE.Vector3();
 const _dir = new THREE.Vector3();
 const _right = new THREE.Vector3();
 const _up = new THREE.Vector3();

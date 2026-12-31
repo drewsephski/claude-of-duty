@@ -221,6 +221,9 @@ export class Game {
     await loading.step(0.32, 'Generating district');
     this.factory.setForward(this.graph.forward);
     this.world = new World(this.factory).build(WORLD_SEED);
+    // The district root is fixed. Update its dynamic children once after
+    // interpolation, instead of walking them again for each shadow camera.
+    this.world.scene.matrixWorldAutoUpdate = false;
 
     clearModelCache();
     const lighting = setupWebGPU(this.graph, this.world, qp.get('renderer'));
@@ -237,6 +240,7 @@ export class Game {
     );
 
     await lighting;
+    if (qp.get('inspectGeometry') !== '1') this.world.releaseStagingAfterUpload();
     await loading.step(0.74, 'Arming systems');
     // Sized for the heaviest preset; the live cap follows the quality setting.
     this.rigid = new RigidWorld(this.world.bvh, 260);
@@ -964,6 +968,7 @@ export class Game {
     }
     if (this.state === 'playing' && !this.online?.remotePaused) this.online?.present(alpha);
     this.footContacts.update(this.director.characters);
+    this.world.scene.updateMatrixWorld();
     this.factory.setForward(this.graph.forward);
     this.graph.render(
       this.camera, this.vmCamera,

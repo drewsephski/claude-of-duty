@@ -66,9 +66,12 @@ test('friends connect, trade shots, respawn and leave a private room', async ({ 
       }, i));
       await both(p => p.waitForFunction(() => Math.abs(window.__game.online.rival.position.z + 18) < .05));
     };
+    // A busy peer may finish its respawn before Playwright observes the
+    // brief dead state. Player.deaths increments only on a lethal hit.
+    const firstDeath = p => p.waitForFunction(() => window.__game.player.deaths === 1, null, { timeout: 5000 });
     await placePair();
     await guest.evaluate(() => window.__harness.fire(true));
-    await page.waitForFunction(() => !window.__game.player.alive, null, { timeout: 5000 });
+    await firstDeath(page);
     await guest.evaluate(() => window.__harness.fire(false));
     await expect.poll(() => both(state)).toEqual([[0,1,0,1], [1,0,0,1]]);
     await both(p => p.waitForFunction(() => window.__game.player.alive && window.__game.online.rival.alive));
@@ -76,7 +79,7 @@ test('friends connect, trade shots, respawn and leave a private room', async ({ 
     await page.waitForFunction(() => window.__game.player.spawnProtect <= 0);
     await placePair();
     await page.evaluate(() => window.__harness.fire(true));
-    await guest.waitForFunction(() => !window.__game.player.alive, null, { timeout: 5000 });
+    await firstDeath(guest);
     await page.evaluate(() => { window.__harness.fire(false); window.__game.match.timeLeft = .25; });
     await expect.poll(() => both(state)).toEqual([[1,1,0,1], [1,1,0,1]]);
     await both(p => expect(p.locator('.board .result')).toHaveText('Draw'));

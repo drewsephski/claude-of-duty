@@ -1,4 +1,4 @@
-import { releaseAfterUpload } from './GeometryBuilder.js';
+import { releaseAfterUpload, releaseDistrictAfterUpload } from './GeometryBuilder.js';
 import { installStaticCulling } from './StaticVisibility.js';
 import { WORLD_VERT, CANOPY_DEPTH } from '../render/shaders/world.glsl.js';
 import * as THREE from 'three';
@@ -178,6 +178,16 @@ export class World {
 
   /** Drop a point onto the ground/geometry; used for spawns and AI placement. */
   groundAt(x, z) { return groundHeightAt(x, z); }
+
+  // Finish CPU consumers first, including the optional WebGPU light bake.
+  // The compact skyline stays live for sampling and mode-specific geometry.
+  releaseStagingAfterUpload() {
+    for (const mesh of this.meshes) releaseDistrictAfterUpload(mesh.geometry);
+    this.contacts.onUpdate = texture => {
+      texture.image.data = null;
+      texture.onUpdate = null;
+    };
+  }
 
   dispose() {
     for (const m of this.meshes) m.geometry.dispose();

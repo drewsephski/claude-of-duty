@@ -234,7 +234,7 @@ test('aiming down sights centres the optic and narrows the view', async ({ page 
 // tubes carry authored normals, which makes the check exact: the winding of
 // every triangle has to agree with the normals of its own vertices.
 test('every world triangle faces the way it is lit', async ({ page }) => {
-  await boot(page, '?auto=1');
+  await boot(page, '?auto=1&inspectGeometry=1');
   await settle(page, 1500);
 
   const meshes = await page.evaluate(() => {

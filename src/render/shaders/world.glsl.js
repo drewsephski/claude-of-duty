@@ -655,7 +655,9 @@ void main(){
   float macro = .5, macro2 = .5;
 #ifdef STREET_CONTACTS
   vec4 street = texture(uContactMap, vWorldPos.xz / uContactExtent + .5);
-  if (layer < 20.) {
+  // Carry the street's colour variation onto timber, cloth and clay so
+  // repeated market props pick up the weathering of their surroundings.
+  if (layer < 20. || layer == 21. || (layer >= 28. && layer <= 31.) || layer == 33.) {
     macro = street.g;
     macro2 = street.b;
   }
@@ -780,6 +782,15 @@ void main(){
   float ao = orm.r;
 #ifdef STREET_CONTACTS
   ao *= 1. - vShelter * .46;
+  if (layer == 21. || (layer >= 28. && layer <= 31.) || layer == 33.) {
+    // The underside receives less sky. Let deposited dust break up
+    // the contact line without another normal or occlusion lookup.
+    float base = street.r * (1. - smoothstep(.04, .48, vWorldPos.y));
+    float cavity = base * (1. - up);
+    ao *= 1. - cavity * .48;
+    albedo *= 1. - cavity * vec3(.12, .16, .19);
+    rough = mix(rough, .86, base * (.18 + .32 * macro2));
+  }
   // The imported bays and truck reserve constant UVs for glass and paint.
   bool windowPane = layer >= 39. && layer <= 42. && vUv.x < -.5;
   bool windshield = layer == 37. && abs(vUv.y - .5) < .001
@@ -811,8 +822,12 @@ void main(){
     nrm.xy += (grain.xy - .5) * (.08 + .25 * polymer);
     rough = clamp(rough + (grain.a - .7) * .42, .08, 1.);
     albedo *= 1. - polymer * (.2 + .38 * (grain.a - .7));
-    // Exposed steel catches a narrower highlight on stamped ridges.
+    // Worn edges interrupt the dark finish. Keep the highlight on the
+    // relief rather than brightening the cavities of stamped parts.
     float edge = smoothstep(.03, .23, length(nrm.xy - .5)) * metal * ao;
+    float recess = metal * (1. - ao);
+    albedo *= 1. - .36 * recess;
+    rough = mix(rough, .61, recess * .55);
     rough = mix(rough, .26, edge * .72);
     albedo = mix(albedo, vec3(.31,.30,.28), edge * .24);
   }

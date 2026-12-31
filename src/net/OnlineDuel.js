@@ -313,9 +313,13 @@ export class OnlineDuel {
     this.game.player.spawnProtect = 0;
     if (!pellet) {
       this.body?.addRecoil(this.game.weapon.spec.recoil);
-      this.firedAt[this.game.weapon.totalShots % this.firedAt.length] = performance.now();
+      const now = performance.now();
+      this.firedAt[this.game.weapon.totalShots % this.firedAt.length] = now;
+      // One synchronous trigger can trace nine pellets. They all saw the
+      // same opponent, even if tracing crosses the freshness deadline.
+      this.triggerPoseAge = this.poseAge(now / 1000);
     }
-    const age = this.poseAge();
+    const age = this.triggerPoseAge;
     const fresh = this.hasFreshView();
     const valid = fresh && this.rival.alive && this.seen >= 0 && this.motion.latest - this.seen + age <= .21 + TIME_EPS;
     this.room.send({

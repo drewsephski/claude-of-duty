@@ -164,6 +164,7 @@ export class FriendRoom {
       });
       this.motion = channel;
       channel.binaryType = 'arraybuffer';
+      this.motionPacket = new DataView(new ArrayBuffer(POSE_BYTES));
       channel.onmessage = event => {
         if (this.closed || !this.connected) return;
         if (this.binaryMotion) {
@@ -190,7 +191,7 @@ export class FriendRoom {
     if (this.remoteMotion && channel?.readyState === 'open') {
       if (this.binaryMotion) {
         if (channel.bufferedAmount >= POSE_BYTES * 2) return false;
-        channel.send(packPose(data, this.round));
+        channel.send(packPose(data, this.round, this.motionPacket));
       } else {
         if (channel.bufferedAmount >= 1024) return false;
         channel.send(JSON.stringify({ ...data, round: this.round }));

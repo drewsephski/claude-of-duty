@@ -2,8 +2,9 @@
 // for the exact timestamp that the guest echoes in its reliable shot.
 export const POSE_BYTES = 60;
 
-export function packPose(pose, round) {
-  const view = new DataView(new ArrayBuffer(POSE_BYTES));
+// Default callers own their packet. The live data channel can instead
+// supply a persistent view because send() snapshots the bytes immediately.
+export function packPose(pose, round, view = new DataView(new ArrayBuffer(POSE_BYTES))) {
   view.setUint32(0, round, true);
   view.setUint16(4, pose.life, true);
   view.setUint8(6, pose.surface);
