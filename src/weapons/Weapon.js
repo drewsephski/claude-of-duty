@@ -329,8 +329,14 @@ export class Weapon {
     const p = this.player;
     let s = THREE.MathUtils.lerp(this.spec.spreadBase, this.spec.spreadAds, p.adsBlend);
     s += this.spec.spreadMove * p.speedNorm * (1 - p.adsBlend * 0.55);
-    if (!p.controller.grounded) s += this.spec.spreadAir * (1 - p.adsBlend * 0.35);
-    if (p.crouched) s *= this.spec.spreadCrouch;
+    // Ground contact can flicker on steps. A jump still opens the cone
+    // immediately, while stepping off an edge opens it over the first 75 ms.
+    if (!p.controller.grounded) {
+      const air = p.velocity.y > 1 ? 1 : THREE.MathUtils.smoothstep(p.airborneFor, 1 / 120, .075);
+      s += air * this.spec.spreadAir * (1 - p.adsBlend * .35);
+    }
+    // The accuracy bonus follows the same spring as the capsule and sights.
+    s *= THREE.MathUtils.lerp(1, this.spec.spreadCrouch, THREE.MathUtils.clamp(p.stanceBlend, 0, 1));
     s += this.spread * (1 - p.adsBlend * 0.35);
     return Math.min(s, this.spec.spreadMax * 2);
   }

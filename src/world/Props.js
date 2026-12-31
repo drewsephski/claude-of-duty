@@ -137,8 +137,12 @@ export function crateStack(b, x, y, z, rotY, rng, count = 2) {
   for (let i = 0; i < count; i++) {
     const s = rng.range(0.42, 0.62);
     const h = s * rng.range(0.7, 1.0);
-    const jx = rng.range(-0.08, 0.08) * i;
-    const jz = rng.range(-0.08, 0.08) * i;
+    // Keep every centre over its support, even for the narrowest crate
+    // (half-depth .1785 m). Opposite offsets differ by at most .156 m
+    // diagonally. Draw both values at the base to preserve the map seed.
+    const jitter = i === 0 ? 0 : .055;
+    const jx = rng.range(-jitter, jitter);
+    const jz = rng.range(-jitter, jitter);
     const depth = s * rng.range(.85, 1.15);
     const angle = rotY + rng.range(-.25, .25) * i;
     const wood = rng.pick(WOOD_TINTS), sun = rng.range(.6, .95);

@@ -172,6 +172,13 @@ export class BVH {
     this._updateBounds(0);
     if (n > 0) this._subdivide(0, 0);
 
+    // Construction reserves the worst case of one triangle per leaf.
+    // Copy the live prefix once so cached mode trees release the slack.
+    if (maxNodes - this.nodesUsed >= 1024) {
+      this.nodeBounds = this.nodeBounds.slice(0, this.nodesUsed * 6);
+      this.nodeLeft = this.nodeLeft.slice(0, this.nodesUsed);
+      this.nodeCount = this.nodeCount.slice(0, this.nodesUsed);
+    }
     this.centroids = null; // Only needed to partition the tree during construction.
     this._stack = new Int32Array(128);
     this.buildStats = { triangles: n, nodes: this.nodesUsed };

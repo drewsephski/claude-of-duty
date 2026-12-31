@@ -23,7 +23,8 @@ export function releaseAfterUpload(geometry) {
  * so nothing stretches and texture scale stays consistent across the map.
  */
 export class GeometryBuilder {
-  constructor(soup = null, name = 'batch') {
+  constructor(soup = null, name = 'batch', packSurfaces = false) {
+    this.pages = packSurfaces ? [] : null;
     this.soup = soup;
     this.name = name;
     this.pos = [];
@@ -70,6 +71,12 @@ export class GeometryBuilder {
       x = _tv.x; y = _tv.y; z = _tv.z;
       _tn.set(nx, ny, nz).applyMatrix3(this._nxf).normalize();
       nx = _tn.x; ny = _tn.y; nz = _tn.z;
+    }
+    // Keep positions and indices available for contact baking. Bound the
+    // temporary JS arrays for the other district channels to one page.
+    if (this.pages && this.layer.length === 4096) {
+      this.pages.push(this._packSurface());
+      this.nrm.length = this.uv.length = this.layer.length = this.tint.length = this.wear.length = 0;
     }
     this.pos.push(x, y, z);
     this.nrm.push(nx, ny, nz);
@@ -397,21 +404,36 @@ export class GeometryBuilder {
 
   isEmpty() { return this.index.length === 0; }
 
+  _packSurface() {
+    const normals = new Int16Array(this.nrm.length);
+    for (let i = 0; i < normals.length; i++) normals[i] = Math.round(this.nrm[i] * 32767);
+    return {
+      normal: normals, uv: new Float32Array(this.uv),
+      layer: this.layer.every(isLayerIndex) ? new Uint8Array(this.layer) : new Float32Array(this.layer),
+      tint: halfArray(this.tint), wear: halfArray(this.wear)
+    };
+  }
+
   build(compact = false) {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(this.pos), 3));
-    // Only immutable district geometry uses packed attributes. Keep positions
-    // and tiled UVs full precision, including the fractional terrain blend.
-    if (compact) {
-      const normals = new Int16Array(this.nrm.length);
-      for (let i = 0; i < normals.length; i++) normals[i] = Math.round(this.nrm[i] * 32767);
-      geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3, true));
-    } else geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(this.nrm), 3));
-    geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(this.uv), 2));
-    const layers = compact && this.layer.every(isLayerIndex) ? new Uint8Array(this.layer) : new Float32Array(this.layer);
-    geo.setAttribute('aLayer', new THREE.BufferAttribute(layers, 1));
-    geo.setAttribute('aTint', compact ? halfAttribute(this.tint, 3) : new THREE.BufferAttribute(new Float32Array(this.tint), 3));
-    geo.setAttribute('aWear', compact ? halfAttribute(this.wear, 1) : new THREE.BufferAttribute(new Float32Array(this.wear), 1));
+    if (compact || this.pages) {
+      const pages = [...(this.pages ?? []), this._packSurface()];
+      // A single fractional terrain layer anywhere requires full precision.
+      const layerType = pages.some(p => p.layer instanceof Float32Array)
+        ? THREE.Float32BufferAttribute : THREE.Uint8BufferAttribute;
+      geo.setAttribute('normal', combine(pages, 'normal', 3, THREE.Int16BufferAttribute, true));
+      geo.setAttribute('uv', combine(pages, 'uv', 2, THREE.Float32BufferAttribute));
+      geo.setAttribute('aLayer', combine(pages, 'layer', 1, layerType));
+      geo.setAttribute('aTint', combine(pages, 'tint', 3, THREE.Float16BufferAttribute));
+      geo.setAttribute('aWear', combine(pages, 'wear', 1, THREE.Float16BufferAttribute));
+    } else {
+      geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(this.nrm), 3));
+      geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(this.uv), 2));
+      geo.setAttribute('aLayer', new THREE.BufferAttribute(new Float32Array(this.layer), 1));
+      geo.setAttribute('aTint', new THREE.BufferAttribute(new Float32Array(this.tint), 3));
+      geo.setAttribute('aWear', new THREE.BufferAttribute(new Float32Array(this.wear), 1));
+    }
     if (this.bone.length === this.vertexCount) {
       // The shader consumes exact integer joint indices, without normalization.
       const joints = this.bone.every(isLayerIndex) ? new Uint8Array(this.bone) : new Float32Array(this.bone);
@@ -431,9 +453,22 @@ function isLayerIndex(n) {
   return Number.isInteger(n) && n >= 0 && n <= 255;
 }
 
-function halfAttribute(values, size) {
-  const attr = new THREE.Float16BufferAttribute(values.length, size);
-  for (let i = 0; i < values.length; i++) attr.array[i] = THREE.DataUtils.toHalfFloat(values[i]);
+function halfArray(values) {
+  const out = new Uint16Array(values.length);
+  for (let i = 0; i < values.length; i++) out[i] = THREE.DataUtils.toHalfFloat(values[i]);
+  return out;
+}
+
+// Write the encoded bits directly, including half floats. Going through
+// setXYZ here would quantize the packed normals and tints a second time.
+function combine(pages, key, size, Attribute, normalized = false) {
+  const length = pages.reduce((n, page) => n + page[key].length, 0);
+  const attr = new Attribute(length, size, normalized);
+  let offset = 0;
+  for (const page of pages) {
+    attr.array.set(page[key], offset);
+    offset += page[key].length;
+  }
   return attr;
 }
 

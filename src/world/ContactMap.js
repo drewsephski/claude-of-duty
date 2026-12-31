@@ -7,7 +7,11 @@ export function bakeContacts(batches, bounds, coverPoints) {
   const pixels = new Uint8Array(width * height);
   const radius = 5;
 
-  function stroke(x, z, dx, dz) {
+  function stroke(x, z, dx, dz, low, high) {
+    // Tall walls screen a wider arc of sky than a curb. Soften the
+    // outer shadow independently of the sharp edge at ground contact.
+    const penumbra = .42 * THREE.MathUtils.smoothstep(high - low, .25, 2);
+    const strength = 255 * (1 - .65 * THREE.MathUtils.smoothstep(low, .08, .3));
     const x0 = Math.max(0, Math.floor(x + Math.min(0, dx) - radius));
     const z0 = Math.max(0, Math.floor(z + Math.min(0, dz) - radius));
     const x1 = Math.min(width, x + Math.max(0, dx) + radius);
@@ -19,7 +23,8 @@ export function bakeContacts(batches, bounds, coverPoints) {
         const u = i - x - t * dx, v = j - z - t * dz;
         const falloff = Math.max(0, 1 - (u * u + v * v) / (radius * radius));
         const k = j * width + i;
-        pixels[k] = Math.max(pixels[k], 255 * falloff ** 4);
+        const soft = falloff * falloff;
+        pixels[k] = Math.max(pixels[k], strength * soft * (soft + penumbra * (1 - soft)));
       }
     }
   }
@@ -36,7 +41,7 @@ export function bakeContacts(batches, bounds, coverPoints) {
       const p = pos[a + 1] === high ? b : a;
       const q = pos[c + 1] === high ? b : c;
       stroke(pos[p] * density + width / 2 - .5, pos[p + 2] * density + height / 2 - .5,
-        (pos[q] - pos[p]) * density, (pos[q + 2] - pos[p + 2]) * density);
+        (pos[q] - pos[p]) * density, (pos[q + 2] - pos[p + 2]) * density, low, high);
     }
   }
   // Wheels and stall legs touch the road only at points, but their bodies

@@ -23,11 +23,20 @@ export function staticCells(batch, applyShelter = null) {
   const point = new THREE.Vector3();
   const { position } = source.attributes;
   const indices = source.index.array;
+  // Adjacent triangles usually share a cell. Only allocate and hash a
+  // new coordinate key when crossing a boundary.
+  let cell;
   for (let i = 0; i < indices.length; i += 3) {
     point.fromBufferAttribute(position, indices[i]);
-    const key = Math.floor(point.x / cellSize) + ':' + Math.floor(point.z / cellSize);
-    if (!cells.has(key)) cells.set(key, { indices: [], bounds: new THREE.Box3() });
-    const cell = cells.get(key);
+    const x = Math.floor(point.x / cellSize), z = Math.floor(point.z / cellSize);
+    if (!cell || cell.x !== x || cell.z !== z) {
+      const key = x + ':' + z;
+      cell = cells.get(key);
+      if (!cell) {
+        cell = { x, z, indices: [], bounds: new THREE.Box3() };
+        cells.set(key, cell);
+      }
+    }
     for (let j = i; j < i + 3; j++) {
       cell.indices.push(indices[j]);
       cell.bounds.expandByPoint(point.fromBufferAttribute(position, indices[j]));

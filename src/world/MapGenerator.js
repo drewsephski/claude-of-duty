@@ -150,17 +150,18 @@ export class MapGenerator {
 
   generate() {
     const rng = this.rng;
-    const soup = new TriangleSoup(60000);
+    const soup = new TriangleSoup(65536);
 
-    const ground = new GeometryBuilder(soup, 'ground');
-    const structure = new GeometryBuilder(soup, 'structure');
-    const detail = new GeometryBuilder(null, 'perimeter');
+    const batch = (collision, name) => new GeometryBuilder(collision, name, true);
+    const ground = batch(soup, 'ground');
+    const structure = batch(soup, 'structure');
+    const detail = batch(null, 'perimeter');
     const blocks = new Map();
-    const props = new GeometryBuilder(soup, 'props');
-    const market = new GeometryBuilder(soup, 'market');
-    const plaza = new GeometryBuilder(soup, 'plaza');
-    const foliage = new GeometryBuilder(null, 'foliage');
-    const clutter = new GeometryBuilder(null, 'clutter');
+    const props = batch(soup, 'props');
+    const market = batch(soup, 'market');
+    const plaza = batch(soup, 'plaza');
+    const foliage = batch(null, 'foliage');
+    const clutter = batch(null, 'clutter');
 
     const cloth = [];
     const cables = [];
@@ -217,7 +218,7 @@ export class MapGenerator {
         // Keep adjacent facades together, but let each camera (including the
         // sun cascades) discard the blocks outside its own frustum.
         const block = band.x0 + ':' + Math.floor((lz0 + lz1) / 48);
-        if (!blocks.has(block)) blocks.set(block, new GeometryBuilder(null, 'block-' + block));
+        if (!blocks.has(block)) blocks.set(block, batch(null, 'block-' + block));
         const b = generateBuilding({
           builder: structure,
           detail: blocks.get(block),

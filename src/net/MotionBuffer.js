@@ -51,17 +51,19 @@ export class MotionBuffer {
     } else if (!held) {
       this.position.fromArray(frame.p);
       this.cursor = stamp;
-    } else if (gap > .1 + TIME_EPS && !path && this.frames.length === 1 && this.cursor === this.latest &&
-        unchangedAtRest(held, frame)) {
-      // A fresh, identical stationary pose needs no synthetic traversal.
-      // Break the presentation timestamp pair so no shot can cite an
-      // interpolated time inside the unobserved interval.
-      this.frames.length = 0;
-      this.cursor = stamp;
-      this.sourceStamp = this.recoveryEnd = -1;
-      this.correction = 0;
     } else if (gap > .1 + TIME_EPS || path || (this.recoveryEnd < 0 && stamp - this.cursor > .34 + TIME_EPS)) {
-      this.recover(frame, path);
+      // A browser stall can leave several identical anchors unplayed.
+      // Skip synthetic traversal only if the entire route was stationary.
+      if (!path && this.recoveryEnd < 0 && this.frames.every(pose => unchangedAtRest(pose, frame))) {
+        this.frames.length = 0;
+        this.position.fromArray(frame.p);
+        this.cursor = stamp;
+        // Never let a shot cite interpolation across the missing interval.
+        this.sourceStamp = -1;
+        this.correction = 0;
+      } else {
+        this.recover(frame, path);
+      }
     } else {
       const variation = Math.abs(arrival - this.arrival - gap);
       // Adapt to sender cadence separately from arrival jitter. A dropped
