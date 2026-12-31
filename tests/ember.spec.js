@@ -9,7 +9,7 @@ import { crateStack } from '../src/world/Props.js';
 import { Weapon } from '../src/weapons/Weapon.js';
 import { MotionBuffer } from '../src/net/MotionBuffer.js';
 
-test('paged district attributes preserve fractional layers, normals and half floats across cells', () => {
+test('paged district attributes preserve fractional layers, normals and packed finishes across cells', () => {
   function cells(packed) {
     const batch = new GeometryBuilder(null, 'ground', packed);
     batch.addGroundGrid(-35, -35, 35, 35, 96, (x, z) => .02 * x * z, {
@@ -17,7 +17,7 @@ test('paged district attributes preserve fractional layers, normals and half flo
       tintFn: (x, z) => [.71, 1 + x / 100, 1 + z / 100], wear: .23
     });
     if (packed) expect(batch.layer.length).toBeLessThanOrEqual(4096);
-    return staticCells(batch);
+    return staticCells(batch.build(true));
   }
   const reference = cells(false), actual = cells(true);
   expect(actual.map(g => g.name)).toEqual(reference.map(g => g.name));
@@ -49,7 +49,8 @@ test('compacted tree retains hits from both ends and releases unused backing sto
 
 test('wall contacts soften with height above ground and widen with wall height', () => {
   const wall = (x, low, high) => ({
-    pos: [x, low, -1, x, low, 1, x, high, 1], index: [0, 1, 2]
+    attributes: { position: { array: [x, low, -1, x, low, 1, x, high, 1] } },
+    index: { array: [0, 1, 2] }
   });
   const bounds = new Vector2();
   const map = bakeContacts([wall(-2, 0, .18), wall(0, 0, 3), wall(2, .28, 3)], bounds, []);
@@ -130,4 +131,23 @@ test('intervening movement or a pose change still requires a display-only recove
     buffer.push(anchor(.45), 1.45);
     expect(buffer.sample(1 / 120).sourceStamp).toBe(-1);
   }
+});
+
+test('paged terrain retains global indices and exact collision past 65,535 vertices', () => {
+  const soup = new TriangleSoup();
+  const builder = new GeometryBuilder(soup, 'ground', true);
+  builder.addGroundGrid(0, 0, 256, 256, 256, (x, z) => .0625 * (x + z));
+  const geometry = builder.build(true);
+  expect(geometry.index.array).toBeInstanceOf(Uint32Array);
+  expect(geometry.index.array.at(-1)).toBe(257 * 257 - 1);
+  expect(soup.count).toBe(256 * 256 * 2);
+  const positions = geometry.attributes.position.array;
+  let mismatch = -1;
+  for (let i = 0; i < geometry.index.count; i++) {
+    const p = geometry.index.array[i] * 3;
+    for (let c = 0; c < 3; c++) {
+      if (soup.positions[3*i+c] !== positions[p+c]) mismatch = i;
+    }
+  }
+  expect(mismatch).toBe(-1);
 });

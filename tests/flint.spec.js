@@ -8,8 +8,8 @@ import { boot } from './helpers.js';
 
 const shotgun = ARSENAL.find(gun => gun.id === 'shotgun');
 
-function discharge(stanceBlend, adsBlend = 0) {
-  let kick, aims = 0;
+function discharge(stanceBlend, adsBlend = 0, gap = null) {
+  let kick, impulse, aims = 0;
   const rays = [];
   const spring = { nudge() {} };
   const player = {
@@ -20,13 +20,17 @@ function discharge(stanceBlend, adsBlend = 0) {
     addRecoil(pitch) { kick = pitch; }
   };
   const weapon = new Weapon({
-    player, viewModel: { applyRecoil() {} },
-    combat: { fireBullet({ direction }) { rays.push(direction.clone()); }, spawnMuzzleFlash() {} }
+    player, viewModel: { applyRecoil(value) { impulse = value; } },
+    combat: { fireBullet({ direction }) { rays.push(direction.clone()); }, spawnMuzzleFlash() {}, ejectCasing() {} }
   });
-  weapon.equip(shotgun);
+  if (gap === null) weapon.equip(shotgun);
+  else {
+    weapon.shotIndex = 5;
+    weapon.lastShotTime = 1 - gap;
+  }
   const spread = weapon.currentSpread();
   weapon.fire(1);
-  return { rays, kick, aims, spread, ammo: weapon.ammo };
+  return { rays, kick, impulse, aims, spread, ammo: weapon.ammo };
 }
 
 test('one shotgun trigger uses one aim basis and covers equal areas of the hip and ADS cones', () => {
@@ -51,6 +55,24 @@ test('the recoil discount follows the stance spring and cannot overshoot', () =>
   expect(discharge(.5).kick).toBeCloseTo(standing * .91, 9);
   expect(discharge(1).kick).toBeCloseTo(standing * .82, 9);
   expect(discharge(1.05).kick).toBe(discharge(1).kick);
+});
+
+test('recoil settles progressively after a burst without changing held-fire cadence', () => {
+  const kick = gap => discharge(0, 0, gap).kick;
+  expect(kick(.08)).toBe(kick(.12));
+  expect(kick(.12)).toBeGreaterThan(kick(.23));
+  expect(kick(.23)).toBeGreaterThan(kick(.32));
+  expect(kick(.32)).toBe(kick(.5));
+});
+
+test('the weapon follows horizontal camera recoil across stance and ADS changes', () => {
+  const base = discharge(0);
+  expect(Math.abs(base.impulse.yaw)).toBeGreaterThan(0);
+  for (const shot of [discharge(.5), discharge(1, 1)]) {
+    for (const axis of ['yaw', 'lateral']) {
+      expect(shot.impulse[axis] / base.impulse[axis]).toBeCloseTo(shot.kick / base.kick, 8);
+    }
+  }
 });
 
 test('pellets share the trigger freshness decision and the next trigger checks age again', () => {
@@ -91,7 +113,13 @@ test('uploaded district keeps culling bounds and updates transforms only once pe
     game.loop.stop();
     const { scene, meshes, contacts } = game.world;
     const update = scene.updateMatrixWorld;
-    let updates = 0;
+    const gl = game.renderer.getContext();
+    const create = gl.createVertexArray;
+    let updates = 0, bindings = 0;
+    gl.createVertexArray = function() {
+      bindings++;
+      return create.call(this);
+    };
     scene.updateMatrixWorld = function(force) {
       updates++;
       return update.call(this, force);
@@ -103,15 +131,16 @@ test('uploaded district keeps culling bounds and updates transforms only once pe
       }
     } finally {
       scene.updateMatrixWorld = update;
+      gl.createVertexArray = create;
     }
     return {
-      updates, uploaded: meshes.length > 100 && meshes.every(({ geometry: g }) =>
+      updates, bindings, uploaded: meshes.length > 100 && meshes.every(({ geometry: g }) =>
         g.boundingBox && g.boundingSphere && g.index.count && !g.index.array &&
         !g.attributes.position.array && !g.attributes.normal.array),
       pixelsReleased: contacts.image.data === null, draws: game.graph.stats.drawCalls
     };
   });
-  expect(result).toMatchObject({ updates: 4, uploaded: true, pixelsReleased: true });
+  expect(result).toMatchObject({ updates: 4, bindings: 0, uploaded: true, pixelsReleased: true });
   expect(result.draws).toBeGreaterThan(5);
   session.assertClean();
 });

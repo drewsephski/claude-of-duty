@@ -93,6 +93,37 @@ test('friends connect, trade shots, respawn and leave a private room', async ({ 
     await page.evaluate(() => window.__harness.fire(false));
     await expect(page.locator('#friend-protection')).toBeHidden();
     await guest.waitForFunction(() => !window.__game.online.rival.spawnProtected);
+    // A transient send failure drops movement without queuing it ahead
+    // of a reliable shot. A lost channel can use a healthy ordered link.
+    expect(await page.evaluate(() => {
+      const { room } = window.__game.online;
+      const fallback = [];
+      let error = 'OperationError';
+      const motion = {
+        readyState: 'open', bufferedAmount: 0,
+        send() { throw new DOMException('Stream unavailable', error); },
+        close() { this.readyState = 'closed'; }
+      };
+      const transport = Object.assign(Object.create(Object.getPrototypeOf(room)), {
+        motion, remoteMotion: true, connected: true, round: 4,
+        connection: { open: true, dataChannel: { readyState: 'open', bufferedAmount: 0 },
+          send: data => fallback.push(data.stamp) }
+      });
+      const busy = transport.sendPose({ stamp: 1 });
+      error = 'InvalidStateError';
+      const closed = transport.sendPose({ stamp: 2 });
+      transport.connection.dataChannel = null;
+      const offline = transport.sendPose({ stamp: 3 });
+      return [busy, closed, offline, fallback];
+    })).toEqual([false, true, false, [2]]);
+    // Close the actual movement stream and observe both peers receiving
+    // fresh poses via the surviving reliable link before testing pause.
+    await page.evaluate(() => window.__game.online.room.motion.close());
+    await both(p => p.waitForFunction(() => window.__game.online.room.motion.readyState === 'closed'));
+    await both(async p => {
+      const count = await p.evaluate(() => window.__game.online.metrics.received);
+      await p.waitForFunction(n => window.__game.online.metrics.received > n + 5, count);
+    });
     await page.keyboard.press('Escape');
     await guest.waitForFunction(() => window.__game.online.remotePaused);
     await page.keyboard.press('q');

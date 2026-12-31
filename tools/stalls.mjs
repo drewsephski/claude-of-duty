@@ -44,11 +44,19 @@ export function installStalls() {
       networkMs += performance.now() - start;
     };
   }
+  // Keep aggregate counts even when the allocation happens outside
+  // the eight retained windows. Separate first-use VAOs from uploads.
+  const created = window.glCreated = {};
   for (const resource of ['Texture','Program','Shader','Buffer','Framebuffer','Renderbuffer','VertexArray']) {
     const create = 'create'+resource, remove = 'delete'+resource;
     const allocate = gl[create], release = gl[remove];
     restore.push(() => { gl[create] = allocate; gl[remove] = release; });
-    gl[create] = function(...args) { allocations++; return allocate.apply(this,args); };
+    created[resource] = 0;
+    gl[create] = function(...args) {
+      allocations++;
+      created[resource]++;
+      return allocate.apply(this,args);
+    };
     gl[remove] = function(...args) { releases++; return release.apply(this,args); };
   }
   for (const key of ['bufferData','texImage2D','texSubImage2D','texImage3D','texSubImage3D','shaderSource']) {

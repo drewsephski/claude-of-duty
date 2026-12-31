@@ -394,7 +394,14 @@ export class Game {
     cam.updateMatrixWorld();
     // The canopy depth material is swapped in only during a shadow pass.
     // A world compile misses it and the first turn toward a tree can stall.
-    const leaves = this.world.meshes.find(mesh => mesh.name === 'foliage');
+    const cells = [], foliage = [];
+    let leaves;
+    for (const mesh of this.world.meshes) {
+      if (mesh.name === 'foliage') {
+        leaves = mesh;
+        foliage.push(mesh.geometry);
+      } else cells.push(mesh.geometry);
+    }
     const canopy = leaves && new THREE.Mesh(leaves.geometry, this.world.canopyShadow);
     const compiled = canopy && this.renderer.compileAsync(canopy, cam);
     this.renderer.compile(this.world.scene, cam);
@@ -406,16 +413,19 @@ export class Game {
     for (const geometry of weapons) releaseAfterUpload(geometry);
     const props = [this.combat.casings, this.combat.mags, this.combat.grenadeBatch];
     const ready = [this.renderer.compileAsync(vm.bodyMesh, cam), this.renderer.compileAsync(props[0].mesh, cam)];
-    const district = [...this.world.meshes, ...this.world.shadowHulls];
-    this._stageGeometry(district.map(mesh => mesh.geometry));
+    this._stageGeometry([...cells, ...this.world.shadowHulls.map(mesh => mesh.geometry)]);
     if (canopy) {
       await compiled;
-      this._stageGeometry([canopy.geometry], this.world.canopyShadow);
+      this._stageGeometry(foliage, this.world.canopyShadow);
     }
     await Promise.all(ready);
     // A shadow-only draw uploads vertices but cannot prepare colour VAOs
     // or the driver's colour pipeline. Use the actual scene format.
     const color = this.graph.forward ? this.graph.hdrTarget : this.graph.gbuffer;
+    // Each cell has its own index buffer and therefore a distinct VAO.
+    // Bind both programs up front, even for cells behind the spawn camera.
+    this._stageGeometry(cells, this.world.staticMaterial, color);
+    if (leaves) this._stageGeometry(foliage, leaves.material, color);
     this._stageGeometry(weapons, vm.bodyMesh.material, color);
     const previous = this.renderer.getRenderTarget();
     try {

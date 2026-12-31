@@ -9,7 +9,7 @@ function releaseAttributeData() {
 }
 
 export function releaseAfterUpload(geometry) {
-  for (const key of ['uv', 'aTint', 'aLayer', 'aWear', 'aShelter', 'aBone', 'aBlend']) {
+  for (const key of ['uv', 'aTint', 'aLayer', 'aWear', 'aFinish', 'aShelter', 'aBone', 'aBlend']) {
     geometry.attributes[key]?.onUpload(releaseAttributeData);
   }
 }
@@ -81,10 +81,11 @@ export class GeometryBuilder {
       _tn.set(nx, ny, nz).applyMatrix3(this._nxf).normalize();
       nx = _tn.x; ny = _tn.y; nz = _tn.z;
     }
-    // Keep positions and indices available for contact baking. Bound the
-    // temporary JS arrays for the other district channels to one page.
+    // Flush between vertices, even midway through a primitive. Indices
+    // address the full batch, so their page boundaries can be independent.
     if (this.pages && this.layer.length === 4096) {
       this.pages.push(this._packSurface());
+      this.pos.length = this.index.length = 0;
       this.nrm.length = this.uv.length = this.layer.length = this.tint.length = this.wear.length = 0;
     }
     this.pos.push(x, y, z);
@@ -383,6 +384,11 @@ export class GeometryBuilder {
         this._pushVertex(x, y, z, _n.x, _n.y, _n.z, x * uvScale, z * uvScale, l, t, wear);
       }
     }
+    // Terrain emits its indices after the last vertex. Resolve the same
+    // contiguous positions across page boundaries for ground collision.
+    const p = collide && this.soup && this.pages?.length
+      ? combine([...this.pages, { position: this.pos }], 'position', 3, THREE.Float32BufferAttribute).array
+      : this.pos;
     for (let j = 0; j < nz; j++) {
       for (let i = 0; i < nx; i++) {
         const a = start + j * (nx + 1) + i;
@@ -391,7 +397,6 @@ export class GeometryBuilder {
         this.triangleCount += 2;
         if (collide && this.soup) {
           const s = surface ?? LAYER_SURFACE[layer] ?? 0;
-          const p = this.pos;
           const ai = a * 3, bi = b * 3, ci = (a + 1) * 3, di = (b + 1) * 3;
           this.soup.addTriangle(p[ai], p[ai + 1], p[ai + 2], p[bi], p[bi + 1], p[bi + 2], p[ci], p[ci + 1], p[ci + 2], s);
           this.soup.addTriangle(p[ci], p[ci + 1], p[ci + 2], p[bi], p[bi + 1], p[bi + 2], p[di], p[di + 1], p[di + 2], s);
@@ -411,32 +416,48 @@ export class GeometryBuilder {
     return this;
   }
 
-  isEmpty() { return this.index.length === 0; }
+  isEmpty() {
+    return !this.index.length && !this.pages?.some(page => page.index.length);
+  }
 
   _packSurface() {
     const normals = new Int16Array(this.nrm.length);
     for (let i = 0; i < normals.length; i++) normals[i] = Math.round(this.nrm[i] * 32767);
+    // The district uses linear tints from .025 to 1.6. Fixed point
+    // preserves untinted white exactly and leaves room for bright paint.
+    const finish = new Uint8ClampedArray(this.wear.length * 4);
+    for (let i = 0; i < this.wear.length; i++) {
+      finish[4*i] = this.tint[3*i] * 128;
+      finish[4*i+1] = this.tint[3*i+1] * 128;
+      finish[4*i+2] = this.tint[3*i+2] * 128;
+      finish[4*i+3] = this.wear[i] * 255;
+    }
     return {
+      position: new Float32Array(this.pos),
+      index: this.vertexCount > 65535 ? new Uint32Array(this.index) : new Uint16Array(this.index),
       normal: normals, uv: new Float32Array(this.uv),
       layer: this.layer.every(isLayerIndex) ? new Uint8Array(this.layer) : new Float32Array(this.layer),
-      tint: halfArray(this.tint), wear: halfArray(this.wear)
+      finish
     };
   }
 
   build(compact = false) {
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(this.pos), 3));
+    const indexType = this.vertexCount > 65535 ? THREE.Uint32BufferAttribute : THREE.Uint16BufferAttribute;
     if (compact || this.pages) {
       const pages = [...(this.pages ?? []), this._packSurface()];
       // A single fractional terrain layer anywhere requires full precision.
       const layerType = pages.some(p => p.layer instanceof Float32Array)
         ? THREE.Float32BufferAttribute : THREE.Uint8BufferAttribute;
+      geo.setAttribute('position', combine(pages, 'position', 3, THREE.Float32BufferAttribute));
+      geo.setIndex(combine(pages, 'index', 1, indexType));
       geo.setAttribute('normal', combine(pages, 'normal', 3, THREE.Int16BufferAttribute, true));
       geo.setAttribute('uv', combine(pages, 'uv', 2, THREE.Float32BufferAttribute));
       geo.setAttribute('aLayer', combine(pages, 'layer', 1, layerType));
-      geo.setAttribute('aTint', combine(pages, 'tint', 3, THREE.Float16BufferAttribute));
-      geo.setAttribute('aWear', combine(pages, 'wear', 1, THREE.Float16BufferAttribute));
+      geo.setAttribute('aFinish', combine(pages, 'finish', 4, THREE.Uint8BufferAttribute));
     } else {
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
+      geo.setIndex(new indexType(this.index, 1));
       geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(this.nrm), 3));
       geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(this.uv), 2));
       geo.setAttribute('aLayer', new THREE.BufferAttribute(new Float32Array(this.layer), 1));
@@ -448,9 +469,6 @@ export class GeometryBuilder {
       const joints = this.bone.every(isLayerIndex) ? new Uint8Array(this.bone) : new Float32Array(this.bone);
       geo.setAttribute('aBone', new THREE.BufferAttribute(joints, 1));
     }
-    geo.setIndex(new THREE.BufferAttribute(
-      this.vertexCount > 65535 ? new Uint32Array(this.index) : new Uint16Array(this.index), 1
-    ));
     geo.computeBoundingSphere();
     geo.computeBoundingBox();
     geo.name = this.name;
@@ -462,14 +480,7 @@ function isLayerIndex(n) {
   return Number.isInteger(n) && n >= 0 && n <= 255;
 }
 
-function halfArray(values) {
-  const out = new Uint16Array(values.length);
-  for (let i = 0; i < values.length; i++) out[i] = THREE.DataUtils.toHalfFloat(values[i]);
-  return out;
-}
-
-// Write the encoded bits directly, including half floats. Going through
-// setXYZ here would quantize the packed normals and tints a second time.
+// Copy encoded components directly to avoid quantizing normals twice.
 function combine(pages, key, size, Attribute, normalized = false) {
   const length = pages.reduce((n, page) => n + page[key].length, 0);
   const attr = new Attribute(length, size, normalized);

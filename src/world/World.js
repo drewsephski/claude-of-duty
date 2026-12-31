@@ -11,14 +11,13 @@ import { ClothSystem, CableSystem } from './ClothSystem.js';
 
 // Separate index buffers let the camera and each shadow cascade discard
 // sections of the map-wide meshes. All cells share the vertex upload.
-export function staticCells(batch, applyShelter = null) {
-  const source = batch.build(true);
+export function staticCells(source, applyShelter = null) {
   applyShelter?.(source);
   releaseAfterUpload(source);
-  if (!['props', 'ground', 'foliage', 'perimeter', 'clutter', 'market'].includes(batch.name)) return [source];
+  if (!['props', 'ground', 'foliage', 'perimeter', 'clutter', 'market'].includes(source.name)) return [source];
   // Distant scenery never casts into the playable area. Coarser cells
   // amortize draw submission while retaining tight bounds on each batch.
-  const cellSize = batch.name === 'perimeter' ? 64 : batch.name === 'ground' ? 32 : 20;
+  const cellSize = source.name === 'perimeter' ? 64 : source.name === 'ground' ? 32 : 20;
   const cells = new Map();
   const point = new THREE.Vector3();
   const { position } = source.attributes;
@@ -44,7 +43,7 @@ export function staticCells(batch, applyShelter = null) {
   }
   return Array.from(cells, ([key, cell]) => {
     const geometry = new THREE.BufferGeometry();
-    geometry.name = batch.name + ':' + key;
+    geometry.name = source.name + ':' + key;
     for (const [name, attr] of Object.entries(source.attributes)) geometry.setAttribute(name, attr);
     geometry.setIndex(cell.indices);
     geometry.boundingBox = cell.bounds;
@@ -72,8 +71,8 @@ export class World {
     const data = gen.generate();
     const tGen = performance.now();
 
-    // Builders hold millions of boxed array entries. Keep map metadata,
-    // but let the builders go once the shared GPU attributes exist.
+    // Per-cell meshes share the packed vertices. Drop the source
+    // geometry after splitting so the full-map indices can be collected.
     const { batches, ...metadata } = data;
     this.data = metadata;
     this.soup = data.soup;
@@ -151,7 +150,7 @@ export class World {
     this.stats = {
       triangles: data.triangleCount,
       drawBatches: this.meshes.length + 2,
-      vertices: batches.reduce((sum, batch) => sum + batch.vertexCount, 0),
+      vertices: batches.reduce((sum, batch) => sum + batch.attributes.position.count, 0),
       genMs: tGen - t0,
       bvhMs: tBvh - tGen,
       cover: data.coverPoints.length,

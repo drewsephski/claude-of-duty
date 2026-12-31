@@ -77,9 +77,11 @@ export class FriendRoom {
       this.updateRoute(pc);
       pc.addEventListener('iceconnectionstatechange', () => {
         if (this.closed) return;
+        const recovering = this.reconnecting;
         this.reconnecting = pc.iceConnectionState === 'disconnected';
         if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
           this.updateRoute(pc);
+          if (recovering && this.connected && this.receive) this.send({ type: 'resync' });
         }
       });
       this.send({ type: 'hello', version: PROTOCOL, motion: !!this.motion, poseBytes: POSE_BYTES });
@@ -189,17 +191,24 @@ export class FriendRoom {
     if (!this.connected || this.closed) return false;
     const channel = this.motion;
     if (this.remoteMotion && channel?.readyState === 'open') {
-      if (this.binaryMotion) {
-        if (channel.bufferedAmount >= POSE_BYTES * 2) return false;
-        channel.send(packPose(data, this.round, this.motionPacket));
-      } else {
-        if (channel.bufferedAmount >= 1024) return false;
-        channel.send(JSON.stringify({ ...data, round: this.round }));
+      if (channel.bufferedAmount >= (this.binaryMotion ? POSE_BYTES * 2 : 1024)) return false;
+      const payload = this.binaryMotion ? packPose(data, this.round, this.motionPacket)
+        : JSON.stringify({ ...data, round: this.round });
+      try {
+        channel.send(payload);
+        this.sentPoses++;
+        return true;
+      } catch (error) {
+        // SCTP may fill or close between the readiness check and send.
+        // Drop congestion samples. Only a lost stream warrants fallback.
+        if (error.name === 'OperationError') return false;
+        if (error.name !== 'InvalidStateError') throw error;
+        channel.close();
       }
-      this.sentPoses++;
-    } else if (this.connection.dataChannel.bufferedAmount < 1024) {
-      this.send(data);
-    } else return false;
+    }
+    const reliable = this.connection?.dataChannel;
+    if (!this.connection?.open || reliable?.readyState !== 'open' || reliable.bufferedAmount >= 1024) return false;
+    this.send(data);
     return true;
   }
 

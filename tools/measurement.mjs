@@ -156,7 +156,7 @@ export async function sample({ frames, online, duration, block, fullMatch, width
   const gl = g.renderer.getContext();
   const info = gl.getExtension('WEBGL_debug_renderer_info');
   return {
-    tasks: window.taskReport, blockMs: blocked ? block : 0, range: [startRaf,last], traversal: window.traversal, readyMs: window.readyMs, display: window.displayInfo, unfocused, hidden, unfilled,
+    tasks: window.taskReport, glCreated: window.glCreated, blockMs: blocked ? block : 0, range: [startRaf,last], traversal: window.traversal, readyMs: window.readyMs, display: window.displayInfo, unfocused, hidden, unfilled,
     callbacks, delays,
     renderer: gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER),
     lighting: graph.streetLighting || 'cpu', msaa: graph.hdrTarget.samples,

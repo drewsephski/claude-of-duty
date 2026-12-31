@@ -354,7 +354,9 @@ export class OnlineDuel {
       if (data.shot <= this.shotNumber) return this.reject('duplicate');
       if (!validOrigin(origin, data.stamp, this.poses, this.position, game.world.bvh, data.view)) return this.reject('origin');
       if (data.stamp < this.nextShot - TIME_EPS) { this.nextPellet = 0; return this.reject('cadence'); }
-      this.nextPellet = 1;
+      // Keep the volley closed until the host accepts the first trace.
+      // A pose arriving between reliable messages cannot revive a rejected shot.
+      this.nextPellet = 0;
       this.nextShot = data.stamp + 60 / gun.rpm - 1 / 120;
       this.shotStamp = data.stamp;
       this.shotView = data.view;
@@ -373,7 +375,6 @@ export class OnlineDuel {
       if (this.gun !== gun || this.shotNumber !== data.shot || this.shotStamp !== data.stamp || this.shotView !== data.view ||
           this.nextPellet !== data.pellet || data.seen !== this.shotSeen ||
           data.seenLife !== this.shotSeenLife || !origin.equals(this.shotOrigin)) return this.reject('pellet');
-      this.nextPellet++;
     }
     // An attack always drops spawn protection, including one fired before
     // the first pose arrives. Never apply that shot to an unseen new life.
@@ -389,6 +390,7 @@ export class OnlineDuel {
     }
     const history = this.history?.at(data.seen, game.match.elapsed, this.localLife, this.room.ping);
     if (this.host && !history) return this.reject('history');
+    this.nextPellet = data.pellet + 1;
     game.combat.fireBullet({ origin, direction, owner: rival, muzzle: this.muzzle, history,
       damage: gun.damage, spec: gun, firstPerson: false });
   }

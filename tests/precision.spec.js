@@ -285,3 +285,19 @@ test('pose send deadlines have the same early allowance at different clock phase
     expect(duel.poseDue(t*1000 + period*.76 + offset*1000,period)).toBe(offset >= 0);
   }
 });
+
+test('late movement or history cannot revive pellets from a rejected trigger', () => {
+  for (const reason of ['stale-shooter', 'history']) {
+    const { duel, packet, rays } = authority(2, ARSENAL.find(g => g.id === 'shotgun'));
+    duel.receive(pose(2, 0));
+    if (reason === 'history') duel.history.count = 0;
+    else duel.poseArrival -= .4;
+    duel.receive(packet);
+    expect(duel.metrics.rejected[reason]).toBe(1);
+    duel.poseArrival = performance.now() / 1000;
+    duel.history.record(2, 1);
+    duel.receive({ ...packet, pellet: 1 });
+    expect(rays).toEqual([]);
+    expect(duel.metrics.rejected.pellet).toBe(1);
+  }
+});

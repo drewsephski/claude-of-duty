@@ -132,9 +132,13 @@ export class RayHit {
 }
 
 export class BVH {
-  constructor(soup) {
+  // Mode layers append to a common triangle store. Each tree indexes only
+  // its own range, fixed at construction even if another mode is added.
+  constructor(soup, first = 0, base = null) {
     this.soup = soup;
-    const n = soup.count;
+    this.firstTriangle = first;
+    this.base = base;
+    const n = soup.count - first;
     this.triIndices = new Uint32Array(n);
     for (let i = 0; i < n; i++) this.triIndices[i] = i;
 
@@ -142,7 +146,7 @@ export class BVH {
     this.triBounds = new Float32Array(n * 6);
     const p = soup.positions;
     for (let i = 0; i < n; i++) {
-      const o = i * 9;
+      const o = (first + i) * 9;
       const minx = Math.min(p[o], p[o + 3], p[o + 6]);
       const miny = Math.min(p[o + 1], p[o + 4], p[o + 7]);
       const minz = Math.min(p[o + 2], p[o + 5], p[o + 8]);
@@ -323,8 +327,14 @@ export class BVH {
    * @returns {RayHit}
    */
   raycast(origin, dir, maxDist, out = _sharedHit, skipBackface = false) {
-    out.reset();
-    out.t = maxDist;
+    // The street hit bounds the second traversal. Keep it on ties and
+    // misses, including its global triangle ID, normal and surface.
+    if (this.base) this.base.raycast(origin, dir, maxDist, out, skipBackface);
+    else {
+      out.reset();
+      out.t = maxDist;
+    }
+    if (!this.triIndices.length) return out;
     const ox = origin.x, oy = origin.y, oz = origin.z;
     const dx = dir.x, dy = dir.y, dz = dir.z;
     const idx = 1 / (dx || 1e-20), idy = 1 / (dy || 1e-20), idz = 1 / (dz || 1e-20);
@@ -356,7 +366,7 @@ export class BVH {
       }
       const first = this.nodeLeft[node];
       for (let i = 0; i < count; i++) {
-        const tri = this.triIndices[first + i];
+        const tri = this.firstTriangle + this.triIndices[first + i];
         const b = tri * 9;
         const ax = p[b], ay = p[b + 1], az = p[b + 2];
         const e1x = p[b + 3] - ax, e1y = p[b + 4] - ay, e1z = p[b + 5] - az;
@@ -416,6 +426,8 @@ export class BVH {
 
   /** Visit every triangle whose AABB overlaps the query box. */
   overlapBox(minx, miny, minz, maxx, maxy, maxz, visit) {
+    if (this.base) this.base.overlapBox(minx, miny, minz, maxx, maxy, maxz, visit);
+    if (!this.triIndices.length) return;
     const stack = this._stack;
     let sp = 0;
     stack[sp++] = 0;
@@ -438,16 +450,22 @@ export class BVH {
         const tri = this.triIndices[first + i], t = tri * 6;
         if (tb[t] > maxx || tb[t+3] < minx || tb[t+1] > maxy || tb[t+4] < miny ||
             tb[t+2] > maxz || tb[t+5] < minz) continue;
-        visit(tri);
+        visit(this.firstTriangle + tri);
       }
     }
   }
 
   get bounds() {
-    return {
+    const bounds = {
       min: new THREE.Vector3(this.nodeBounds[0], this.nodeBounds[1], this.nodeBounds[2]),
       max: new THREE.Vector3(this.nodeBounds[3], this.nodeBounds[4], this.nodeBounds[5])
     };
+    if (this.base) {
+      const street = this.base.bounds;
+      bounds.min.min(street.min);
+      bounds.max.max(street.max);
+    }
+    return bounds;
   }
 }
 

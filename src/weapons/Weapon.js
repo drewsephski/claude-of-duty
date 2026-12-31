@@ -270,14 +270,19 @@ export class Weapon {
     this.totalShots++;
     // Carry substep error through sustained fire, without banking idle time.
     this.fireTimer += this.shotInterval;
-    if (time - this.lastShotTime > .32) this.shotIndex = 0;
+    // The shoulder settles progressively between bursts. Keep the exact
+    // pattern for held fire and fully reset before a slow weapon cycles.
+    this.shotIndex *= 1 - THREE.MathUtils.smoothstep(time - this.lastShotTime, .125, .32);
     this.lastShotTime = time;
     this.player.timeSinceFire = 0;
     this.heat = Math.min(1, this.heat + 0.055);
     if (this.ammo <= 0) this.boltLocked = true;
 
     const idx = Math.min(this.shotIndex, this.pattern.length - 1);
-    const [vert, horiz] = this.pattern[idx];
+    const lower = Math.floor(idx);
+    const a = this.pattern[lower], b = this.pattern[Math.ceil(idx)];
+    const vert = THREE.MathUtils.lerp(a[0], b[0], idx - lower);
+    const horiz = THREE.MathUtils.lerp(a[1], b[1], idx - lower);
     this.shotIndex++;
 
     // stance and stability scale how much of the pattern reaches the view
@@ -310,9 +315,9 @@ export class Weapon {
     this.vm.applyRecoil({
       back: 0.030 * kick,
       rise: 0.11 * kick,
-      yaw: horiz * 1.6,
+      yaw: horiz * kick * 1.6,
       roll: 0.03 * kick,
-      lateral: -horiz * 0.9
+      lateral: -horiz * kick * 0.9
     });
 
     // spread grows per shot and with movement state

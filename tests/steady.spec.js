@@ -38,7 +38,10 @@ test('static packing retains fractional terrain, HDR tint and negative normal co
   builder._pushVertex(1, 2, 3, 0, -.6, .8, 30.125, -18, -1.375, [1.42,.4,1], .25);
   const { attributes: a } = builder.build(true);
   expect(a.aLayer.getX(0)).toBe(-1.375);
-  expect(a.aTint.getX(0)).toBeCloseTo(1.42, 2);
+  expect(a.aFinish.getX(0) / 128).toBeCloseTo(1.42, 2);
+  expect(a.aFinish.getZ(0)).toBe(128);
+  expect(a.aFinish.getW(0) / 255).toBeCloseTo(.25, 2);
+  expect(a.aFinish.array.byteLength).toBe(4);
   expect(a.normal.getY(0)).toBeCloseTo(-.6, 4);
   expect(a.uv.getX(0)).toBe(30.125);
 });
@@ -165,7 +168,7 @@ test('close-detail surfaces occupy only the high-resolution array and masks stay
         ...world.meshes.map(mesh => mesh.geometry), ...viewModel.warmGeometry(),
         ...director.characters.flatMap(c => [c.models.near,c.models.far])
       ];
-      const retained = immutable.some(geometry => ['uv','aTint','aLayer','aWear','aShelter','aBone','aBlend']
+      const retained = immutable.some(geometry => ['uv','aTint','aLayer','aWear','aFinish','aShelter','aBone','aBlend']
         .some(name => geometry.attributes[name]?.array));
       return { attachments, retained, builders: !!world.data.batches };
     } finally {

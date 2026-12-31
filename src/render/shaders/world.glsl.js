@@ -324,8 +324,12 @@ in vec3 position;
 in vec3 normal;
 in vec2 uv;
 in float aLayer;
+#if defined(STREET_CONTACTS) || defined(FOLIAGE)
+in vec4 aFinish;
+#else
 in vec3 aTint;
 in float aWear;
+#endif
 #ifdef FOLIAGE
 uniform float uTime;
 #endif
@@ -370,11 +374,16 @@ void main(){
   vNormal = normalize(mat3(modelMatrix) * normal);
   vUv = uv;
   vLayer = aLayer;
+#if defined(STREET_CONTACTS) || defined(FOLIAGE)
+  vTint = aFinish.rgb / 128.;
+  vWear = aFinish.a / 255.;
+#else
   vTint = aTint;
+  vWear = aWear;
+#endif
 #ifdef STREET_CONTACTS
   vShelter = aShelter;
 #endif
-  vWear = aWear;
 
   vec4 clip = projectionMatrix * viewMatrix * wp;
   // Only temporal and debug passes consume previous-frame positions.
@@ -484,7 +493,7 @@ vec3 streetReflection(vec3 origin, vec3 ray) {
 
 // Intersect the eye ray with a room behind the pane. Recessed blinds
 // move less than the back wall, so the frame reads in motion.
-vec3 roomLight(vec2 pane, vec3 normal, vec3 view, float seed) {
+vec3 roomLight(vec2 pane, vec3 normal, vec3 view, float seed, float pixelHeight) {
   vec3 tangent = vec3(normal.z, 0., -normal.x);
   vec2 ray = -vec2(dot(view, tangent), view.y) / max(.08, dot(normal, view));
   vec2 farSide = step(vec2(0.), ray);
@@ -496,7 +505,9 @@ vec3 roomLight(vec2 pane, vec3 normal, vec3 view, float seed) {
   float corner = smoothstep(0., .2, min(back.y, 1.-back.y));
   vec3 light = mix(vec3(.22,.28,.34), vec3(.48,.36,.25), seed);
   vec2 blind = pane + ray * .043;
-  float slats = .5 + .5 * cos(blind.y * 138.);
+  // Fade to the mean before a slat pair falls below two pixels.
+  float contrast = 1. - smoothstep(1.25, PI, pixelHeight * 138.);
+  float slats = .5 + .5 * contrast * cos(blind.y * 138.);
   float lowered = smoothstep(.92 - seed*.77, .94 - seed*.77, blind.y);
   float shade = mix(wall * (.52 + .48 * corner), .18 + .15 * slats, lowered);
   vec3 room = light * uHorizonColor * shade * reveal;
@@ -633,7 +644,17 @@ void main(){
   // alpha cutout as metalness. Keep the rough, transmitting leaf BRDF.
   vec3 orm = vec3(mix(1., surface.b, .4), mix(.91, surface.a, .22), 0.);
 #else
-  if (uForward || uViewmodelLight > 0. || layer >= 28.) {
+#ifdef STREET_CONTACTS
+  // Glass uses a dedicated finish below. Its negative pane coordinates
+  // never need the facade's colour and surface atlas lookups.
+  bool windowPane = layer >= 39. && layer <= 42. && vUv.x < -.5;
+#else
+  const bool windowPane = false;
+#endif
+  if (windowPane) {
+    alb = vec4(0.);
+    surface = vec4(.5, .5, 1., .2);
+  } else if (uForward || uViewmodelLight > 0. || layer >= 28.) {
     readSurface(layer, alb, surface);
   } else {
     alb = tiled(uAlbedoArray, tb, commonLayer(layer));
@@ -792,7 +813,6 @@ void main(){
     rough = mix(rough, .86, base * (.18 + .32 * macro2));
   }
   // The imported bays and truck reserve constant UVs for glass and paint.
-  bool windowPane = layer >= 39. && layer <= 42. && vUv.x < -.5;
   bool windshield = layer == 37. && abs(vUv.y - .5) < .001
     && (abs(vUv.x - .3) < .001 || abs(vUv.x - .9) < .001);
   bool glazing = windowPane || windshield;
@@ -931,9 +951,12 @@ void main(){
     ambient += reflection * vec3(.78,.93,1.) * (.073 + .5 * fresnel);
     if (windowPane) {
       vec2 pane = -vUv - 1.;
-      ambient += roomLight(pane, normal, V, vWear) * (1. - fresnel);
+      ambient += roomLight(pane, normal, V, vWear, abs(tb.dx.y) + abs(tb.dy.y)) * (1. - fresnel);
       // Dust on the outside surface stays fixed as the room shifts.
       float film = textureLod(uNoise, pane * vec2(.24,.062), 0.).r;
+      // Fine dust pools along the sill, warming the reflected daylight.
+      float sill = 1. - smoothstep(.01, .045 + .13 * film, pane.y);
+      ambient = mix(ambient, uHorizonColor * vec3(.095,.072,.046), sill * (.18 + .33 * film));
       float frame = min(min(pane.x, 1.-pane.x), min(pane.y, 1.-pane.y));
       ambient *= (.88 + .19 * film) * (.52 + .48 * smoothstep(0.,.045,frame));
       direct *= .16;

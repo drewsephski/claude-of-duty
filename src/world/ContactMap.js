@@ -31,7 +31,9 @@ export function bakeContacts(batches, bounds, coverPoints) {
 
   for (const batch of batches) {
     if (batch.name === 'ground') continue;
-    const { pos, index } = batch;
+    // Bake from the same float positions used by the colour and depth passes.
+    const pos = batch.attributes.position.array;
+    const index = batch.index.array;
     for (let i = 0; i < index.length; i += 3) {
       const a = index[i] * 3, b = index[i + 1] * 3, c = index[i + 2] * 3;
       const low = Math.min(pos[a + 1], pos[b + 1], pos[c + 1]);

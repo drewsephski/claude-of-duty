@@ -279,7 +279,8 @@ export class MapGenerator {
     return {
       soup,
       shadowRanges: [[buildingStart, buildingEnd], [propStart, soup.count]],
-      batches: [ground, structure, detail, ...blocks.values(), props, market, plaza, clutter, foliage].filter((b) => !b.isEmpty()),
+      batches: [ground, structure, detail, ...blocks.values(), props, market, plaza, clutter, foliage]
+        .filter(b => !b.isEmpty()).map(b => b.build(true)),
       cloth, cables, coverPoints, buildings, interiors, ambientEmitters,
       spawns: { A: spawnsA, B: spawnsB },
       bounds: new THREE.Box3(
