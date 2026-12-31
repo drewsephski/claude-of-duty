@@ -6,6 +6,8 @@ export async function tracePage(page) {
   const stacks = new Map();
   const wanted = /^(MinorGC|MajorGC|V8\.GCScavenger|FireAnimationFrame|UpdateLayoutTree|Layout|Paint|CompositeLayers|Commit|DrawFrame|DroppedFrame|Display::DrawAndSwap|GPUTask|RasterTask|RunTask|SwapBuffers|.*GpuCommandBuffer.*Flush|CommandBufferStub::OnAsyncFlush|Scheduler::RunTask|GLES2DecoderImpl::DoCommands)$/;
   const events = [];
+  const presentation = [], displayed = [], swaps = [];
+  let throttled = 0;
   function record(name, micros, start) {
     if (!wanted.test(name)) return;
     if (/^(MinorGC|MajorGC|DroppedFrame|Display::DrawAndSwap|Paint|Layout)$/.test(name)) {
@@ -16,6 +18,15 @@ export async function tracePage(page) {
   }
   cdp.on('Tracing.dataCollected', ({ value }) => {
     for (const e of value) {
+      // Chrome's presentation feedback, compositor submissions and rAF
+      // timestamps are different clocks in the pipeline. Keep each stream.
+      if (e.name === 'AnimationFrame::Presentation' && e.ph === 'n') presentation.push(e.ts);
+      if (e.name === 'Display::FrameDisplayed') displayed.push(e.ts);
+      if (e.name === 'Display::DrawAndSwap' && (e.ph === 'B' || e.ph === 'X')) swaps.push(e.ts);
+      if (e.name === 'Swap throttled') {
+        throttled++;
+        events.push({ name: e.name, start: e.ts / 1000, ms: 0 });
+      }
       // Some Chrome versions emit begin/end pairs in place of complete
       // events. Match per thread so nested paint and GPU tasks stay distinct.
       if (e.ph === 'B' || e.ph === 'E') {
@@ -39,11 +50,11 @@ export async function tracePage(page) {
   const origin = (await cdp.send('Performance.getMetrics')).metrics.find(m => m.name === 'NavigationStart')?.value;
   const before = await memory();
   await cdp.send('Tracing.start', {
-    categories: 'devtools.timeline,v8,gpu,cc,viz,disabled-by-default-devtools.timeline.frame'
+    categories: 'devtools.timeline,v8,gpu,cc,viz,benchmark,disabled-by-default-devtools.timeline.frame'
       + (process.env.TRACE === 'detail' ? ',disabled-by-default-gpu.service,disabled-by-default-gpu.device' : ''),
     transferMode: 'ReportEvents'
   });
-  return async (windows = []) => {
+  return async (windows = [], range) => {
     const done = new Promise(resolve => cdp.once('Tracing.tracingComplete', resolve));
     await cdp.send('Tracing.end');
     await done;
@@ -64,7 +75,17 @@ export async function tracePage(page) {
       window.events = events.filter(e => e.start <= hi && e.start + e.ms >= lo)
         .map(e => ({ ...e, start: e.start - origin * 1000 }));
     }
-    return { before, after, timeline };
+    function intervals(times) {
+      const inRange = [...new Set(times)].sort((a,b) => a-b)
+        .filter(t => !range || !origin || (t/1000 >= origin*1000 + range[0] && t/1000 <= origin*1000 + range[1]));
+      const gaps = inRange.slice(1).map((t,i) => (t-inRange[i])/1000).sort((a,b) => a-b);
+      if (!gaps.length) return null;
+      const p = f => gaps[Math.ceil(f*gaps.length)-1];
+      return { count: gaps.length, fps: 1e6*gaps.length/(inRange.at(-1)-inRange[0]),
+        p50: p(.5), p95:p(.95), p99:p(.99), worst:gaps.at(-1), over25:gaps.filter(x=>x>25).length };
+    }
+    return { before, after, timeline, throttled, presentation: intervals(presentation),
+      displayed: intervals(displayed), swaps: intervals(swaps) };
   };
 }
 

@@ -387,7 +387,6 @@ export class Game {
     const canopy = leaves && new THREE.Mesh(leaves.geometry, this.world.canopyShadow);
     const compiled = canopy && this.renderer.compileAsync(canopy, cam);
     this.renderer.compile(this.world.scene, cam);
-    this.renderer.compile(this.combat.scene, cam);
     this.renderer.compile(this.combat.transparentScene, cam);
     this.renderer.compile(this.viewModel.root, cam);
     this.renderer.compile(this.viewModel.transparent, cam);
@@ -1055,7 +1054,7 @@ export class Game {
     this.hud.update(dt);
     if (this.state !== 'playing' && this.state !== 'paused') return;
 
-    const w = this.weapon.hudState();
+    const w = this._ammoState = this.weapon.hudState(this._ammoState);
     this.hud.updateAmmo(w, this.player.alive && !this.grenades.blocksWeapon);
     this.hud.radar.update(this.player, this.director.characters, this.towers, this.match.elapsed, this.online);
     if (this.state === 'playing' && this.input.action('scoreboard')) {
@@ -1069,7 +1068,8 @@ export class Game {
       }
     } else if (this.menu.boardVisible) this.menu.hideBoard();
     this.hud.updateHealth(this.player.health, this.player.maxHealth);
-    this.hud.updateGrenades(this.grenades.hudState());
+    this._grenadeState = this.grenades.hudState(this._grenadeState);
+    this.hud.updateGrenades(this._grenadeState);
     this.hud.updateStance(
       this.player.crouched, this.player.sprinting,
       this.player.adsBlend > 0.6, Math.abs(this.player.leanBlend) > 0.25
@@ -1188,6 +1188,13 @@ export class Game {
     if (Settings.data.showFps) {
       this._perfWait = .2;
       this.hud.setPerfVisible(true);
+      // The radar normally owns link telemetry. Carry it into the optional
+      // performance readout when players hide the radar for competitive play.
+      const radar = this.hud.radar;
+      if (this.online && radar.el.hidden && radar.network) {
+        this.hud.setPerfText(`${this.frameStats.fps.toFixed(0)} fps${radar.unstable ? '   Unstable link' : ''}\n${radar.performanceLabel}`);
+        return;
+      }
       this.hud.setPerfText(
         `${this.frameStats.fps.toFixed(0)} fps   ${(avg * 1000).toFixed(1)} ms\n`
         + `cpu ${cpuMs.toFixed(1)} ms   scale ${(this.graph.renderScale * 100).toFixed(0)}%\n`

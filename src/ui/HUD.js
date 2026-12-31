@@ -92,7 +92,11 @@ export class HUD {
     this.el.classList.toggle('visible', v);
   }
 
-  setPerfVisible(v) { this.dom.perf.classList.toggle('show', v); }
+  setPerfVisible(v) {
+    if (v === this._perfVisible) return;
+    this._perfVisible = v;
+    this.dom.perf.classList.toggle('show', v);
+  }
   setPerfText(text) { if (this.dom.perf.textContent !== text) this.dom.perf.textContent = text; }
 
   // ------------------------------------------------------------- crosshair

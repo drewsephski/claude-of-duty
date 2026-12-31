@@ -17,6 +17,8 @@ import { RD } from '../physics/Ragdoll.js';
  */
 
 // The casing mesh runs along local X. Reuse its instance buffer for hulls.
+const BRASS = [.72, .55, .22], HULL = [.68, .085, .033];
+const MAGAZINE = [.20, .19, .17], GRENADE_TINT = [.20, .23, .18];
 const HULL_SCALE = new THREE.Vector3(1.45, 1.95, 1.95);
 const MAX_BOUNCES = 3;
 const MAX_DECALS = 384;
@@ -68,8 +70,7 @@ export class Combat {
     this.mags = new InstancedBatch(magazineGeometry(), lightUniforms, 8, { roughness: 0.62, metal: 0.0 });
     this.grenadeBatch = new InstancedBatch(grenadeGeometry(), lightUniforms, 12, { roughness: 0.55, metal: 0.35 });
 
-    this.scene = new THREE.Scene();
-    this.scene.add(this.casings.mesh, this.mags.mesh, this.grenadeBatch.mesh);
+    world.scene.add(this.casings.mesh, this.mags.mesh, this.grenadeBatch.mesh);
     this.transparentScene = new THREE.Scene();
     // Draw surface marks against the intact world depth before the viewmodel
     // clears it. Otherwise a pool shows through the body lying on top of it.
@@ -610,6 +611,7 @@ export class Combat {
   }
 
   ejectCasing(position, direction, carrierVelocity, shotgun = false) {
+    if (this._casingBodies.length >= this.casings.capacity) return;
     const body = this.rigid.spawnOrRecycle();
     if (!body) return;
     if (shotgun) body.setBox(.035, .011, .011, .009);
@@ -628,16 +630,15 @@ export class Combat {
     body.friction = 0.42;
     body.maxLifetime = 9;
     body.surface = SURFACE.METAL;
-    const slot = this.casings.acquire(shotgun ? [.68, .085, .033] : [.72, .55, .22]);
-    if (slot < 0) { this.rigid.remove(body); return; }
-    body.userData = { batch: this.casings, slot, kind: 'casing', scale: shotgun ? HULL_SCALE : null };
+    body.userData = { body, tint: shotgun ? HULL : BRASS, settled: false, kind: 'casing', scale: shotgun ? HULL_SCALE : null };
     body.onContact = (impulse) => {
       if (impulse > 0.006) this.audio?.playCasingBounce(body.position, Math.min(1, impulse * 60));
     };
-    this._casingBodies.push(body);
+    this._casingBodies.push(body.userData);
   }
 
   dropMagazine(vm) {
+    if (this._magBodies.length >= this.mags.capacity) return;
     const body = this.rigid.spawnOrRecycle();
     if (!body) return;
     body.setBox(0.014, 0.092, 0.021, 0.18);
@@ -649,13 +650,11 @@ export class Combat {
     body.restitution = 0.18;
     body.friction = 0.7;
     body.maxLifetime = 14;
-    const slot = this.mags.acquire([0.20, 0.19, 0.17]);
-    if (slot < 0) { this.rigid.remove(body); return; }
-    body.userData = { batch: this.mags, slot, kind: 'mag' };
+    body.userData = { body, tint: MAGAZINE, settled: false, kind: 'mag' };
     body.onContact = (impulse) => {
       if (impulse > 0.05) this.audio?.playMagDrop(body.position);
     };
-    this._magBodies.push(body);
+    this._magBodies.push(body.userData);
   }
 
   // ------------------------------------------------------------- explosives
@@ -665,6 +664,7 @@ export class Combat {
    * else the physics owns, and a badly judged throw comes back at you.
    */
   throwGrenade({ position, velocity, owner, team, spin = null }) {
+    if (this._grenades.length >= this.grenadeBatch.capacity) return null;
     const body = this.rigid.spawnOrRecycle();
     if (!body) return null;
     body.setBox(0.031, 0.040, 0.031, 0.4);
@@ -679,14 +679,13 @@ export class Combat {
     body.maxLifetime = GRENADE.fuse + 2;
     body.surface = SURFACE.METAL;
 
-    const slot = this.grenadeBatch.acquire([0.20, 0.23, 0.18]);
-    if (slot < 0) { this.rigid.remove(body); return null; }
-    body.userData = { batch: this.grenadeBatch, slot, kind: 'grenade' };
+    body.group = 1; // A live fuse must never be recycled for cosmetic debris.
     body.onContact = (impulse) => {
       if (impulse > 0.02) this.audio?.playCasingBounce(body.position, Math.min(1, impulse * 12));
     };
 
-    const live = { body, fuse: GRENADE.fuse, owner, team };
+    const live = { body, fuse: GRENADE.fuse, owner, team, tint: GRENADE_TINT, settled: false, kind: 'grenade' };
+    body.userData = live;
     this._grenades.push(live);
     return live;
   }
@@ -797,35 +796,18 @@ export class Combat {
     // gone off yet is still a rigid body and may well be rolling back at you.
     for (let i = this._grenades.length - 1; i >= 0; i--) {
       const gr = this._grenades[i];
+      if (gr.body.userData !== gr) { this._grenades.splice(i, 1); continue; }
       gr.fuse -= dt;
       if (gr.fuse > 0 && gr.body.active) continue;
       if (gr.body.active) this.detonate(gr.body.position, gr.owner, gr.team);
-      this.grenadeBatch.release(gr.body.userData?.slot ?? -1);
       this.rigid.remove(gr.body);
       this._grenades.splice(i, 1);
     }
 
-    this._syncBodies(this._casingBodies, this.casings);
-    this._syncBodies(this._magBodies, this.mags);
-    for (const gr of this._grenades) {
-      this.grenadeBatch.setTransform(gr.body.userData.slot, gr.body.position, gr.body.quaternion);
-    }
-    this.grenadeBatch.flush();
-
+    this.casings.sync(this._casingBodies);
+    this.mags.sync(this._magBodies);
+    this.grenadeBatch.sync(this._grenades);
     if (camera) this.particles.material.uniforms.uCameraPos.value.copy(camera.position);
-  }
-
-  _syncBodies(list, batch) {
-    for (let i = list.length - 1; i >= 0; i--) {
-      const b = list[i];
-      if (!b.active) {
-        batch.release(b.userData?.slot ?? -1);
-        list.splice(i, 1);
-        continue;
-      }
-      batch.setTransform(b.userData.slot, b.position, b.quaternion, b.userData.scale);
-    }
-    batch.flush();
   }
 
   clear() {
@@ -833,9 +815,9 @@ export class Combat {
     this.decals.clear();
     this.tracers.length = 0;
     this.lights.length = 0;
-    for (const b of this._casingBodies) this.rigid.remove(b);
-    for (const b of this._magBodies) this.rigid.remove(b);
-    for (const gr of this._grenades) this.rigid.remove(gr.body);
+    for (const list of [this._casingBodies, this._magBodies, this._grenades]) {
+      for (const entry of list) if (entry.body.userData === entry) this.rigid.remove(entry.body);
+    }
     this._casingBodies.length = 0;
     this._magBodies.length = 0;
     this._grenades.length = 0;

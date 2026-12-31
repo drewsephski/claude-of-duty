@@ -125,6 +125,7 @@ export class RigidWorld {
     const b = this.pool.pop();
     if (!b) return null;
     b.active = true;
+    b.group = 0;
     b.sleeping = false;
     b.sleepTimer = 0;
     b.lifetime = 0;

@@ -359,17 +359,16 @@ export class Weapon {
     return dir;
   }
 
-  hudState() {
-    return {
-      name: this.spec.name,
-      ammo: this.ammo,
-      magSize: this.spec.magSize,
-      reserve: this.reserve,
-      mode: FIRE_MODE_NAME[this.fireMode],
-      reloading: this.reloading,
-      reloadProgress: this.reloadProgress,
-      spread: this.currentSpread()
-    };
+  hudState(out = { name: '', ammo: 0, magSize: 0, reserve: 0, mode: '', reloading: false, reloadProgress: 0, spread: 0 }) {
+    out.name = this.spec.name;
+    out.ammo = this.ammo;
+    out.magSize = this.spec.magSize;
+    out.reserve = this.reserve;
+    out.mode = FIRE_MODE_NAME[this.fireMode];
+    out.reloading = this.reloading;
+    out.reloadProgress = this.reloadProgress;
+    out.spread = this.currentSpread();
+    return out;
   }
 }
 

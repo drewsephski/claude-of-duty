@@ -59,3 +59,37 @@ test('a host rejects replayed shots and mismatched pellets without dropping a va
   expect(duel.metrics.rejected['stale-shooter']).toBe(1);
   expect(hits).toBe(gun.pellets);
 });
+
+test('the host resolves a last burst once and splits local, dead and prior-life rejections', async () => {
+  const { OnlineDuel } = await import('../src/net/OnlineDuel.js');
+  const { ARSENAL } = await import('../src/weapons/Arsenal.js');
+  const { Vector3 } = await import('three');
+  const gun = ARSENAL.find(g => g.id === 'carbine');
+  const host = Object.create(OnlineDuel.prototype);
+  const metrics = { rejected: {}, localRejected: {}, incomingRejected: {} };
+  const player = { alive: true };
+  let traces = 0;
+  Object.assign(host, {
+    host: true, metrics, poses: [], room: { round: 3, remoteReady: 3, ping: 50, send() {} },
+    poseArrival: performance.now()/1000, history: { at: () => ({}) }, motion: { latest: 2 },
+    localLife: 1, remoteLife: 2, shotNumber: 0, nextShot: 0, countdown: 0,
+    firedAt: new Float64Array(64), loadout: gun, eye: new Vector3(), direction: new Vector3(),
+    shotOrigin: new Vector3(), position: new Vector3(),
+    rival: { alive: true, rig: { getMuzzle() {}, addRecoil() {} } },
+    game: { player, weapon: { spec: gun, totalShots: 1 }, match: { elapsed: 2.1 },
+      world: { bvh: { occluded: () => false } }, director: { onAgentFire() {} }, audio: { playGunshot() {} },
+      combat: { spawnMuzzleFlash() {}, fireBullet() { traces++; player.alive = false; } } }
+  });
+  const attack = { life: 2, type: 'shot', gun: gun.id, shot: 1, pellet: 0, stamp: 2,
+    seen: 2, seenLife: 1, p: [0,1.5,0], d: [0,0,1] };
+  host.receive({ ...attack, life: 1 });
+  host.receive(attack);
+  host.receive({ ...attack, shot: 2, stamp: 2.01 });
+  host.receive({ ...attack, shot: 3, stamp: 2.15 });
+  host.rival.alive = false;
+  host.receive({ ...attack, shot: 4, stamp: 2.3 });
+  expect(host.fire(new Vector3(),new Vector3(0,0,1),0)).toBeNull();
+  expect(traces).toBe(1);
+  expect(metrics.incomingRejected).toEqual({ 'shooter-life': 1, cadence: 1, 'target-dead': 1, 'shooter-dead': 1 });
+  expect(metrics.localRejected).toEqual({ 'target-dead': 1 });
+});

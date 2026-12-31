@@ -178,13 +178,12 @@ export class GrenadeController {
   }
 
   /** Everything the HUD needs, in one read. */
-  hudState() {
-    return {
-      count: this.count,
-      equipped: this.equipped,
-      charging: this.state === STATE.CHARGING,
-      charge: this.charge
-    };
+  hudState(out = { count: 0, equipped: false, charging: false, charge: 0 }) {
+    out.count = this.count;
+    out.equipped = this.equipped;
+    out.charging = this.state === STATE.CHARGING;
+    out.charge = this.charge;
+    return out;
   }
 }
 

@@ -5,10 +5,58 @@ export function installStalls() {
   const gl = g.renderer.getContext();
   const windows = [], recent = [], pending = new Map();
   let uploads = 0, shaders = 0, last = performance.now(), heap = 0;
-  for (const key of ['texImage2D','texSubImage2D','texImage3D','texSubImage3D','shaderSource']) {
+  let allocations = 0, releases = 0, buffers = 0, packets = 0, networkMs = 0;
+  // Only instrument a disposable benchmark page. Keep the count of every
+  // task, but retain timings for the largest 16 and any adjacent stalls.
+  const tasks = window.taskReport = { supported: PerformanceObserver.supportedEntryTypes.includes('longtask'),
+    count: 0, largest: [] };
+  let observer;
+  const restore = [];
+  function record(entries) {
+    for (const {startTime, duration} of entries) {
+      tasks.count++;
+      const event = { startTime, duration };
+      tasks.largest.push(event);
+      tasks.largest.sort((a,b) => b.duration - a.duration);
+      if (tasks.largest.length > 16) tasks.largest.pop();
+    }
+  }
+  if (tasks.supported) {
+    observer = new PerformanceObserver(list => record(list.getEntries()));
+    observer.observe({type:'longtask'});
+  }
+  window.finishStalls = () => {
+    for (const undo of restore) undo();
+    if (observer) { record(observer.takeRecords()); observer.disconnect(); }
+    for (const w of windows) {
+      const first = w.frames[0], last = w.frames.at(-1);
+      w.tasks = tasks.largest.filter(t => t.startTime <= last.end &&
+        t.startTime + t.duration >= first.end - first.interval);
+    }
+  };
+  if (g.online) {
+    const room = g.online.room, receive = room.receive;
+    restore.push(() => { room.receive = receive; });
+    room.receive = packet => {
+      const start = performance.now();
+      receive(packet);
+      packets++;
+      networkMs += performance.now() - start;
+    };
+  }
+  for (const resource of ['Texture','Program','Shader','Buffer','Framebuffer','Renderbuffer','VertexArray']) {
+    const create = 'create'+resource, remove = 'delete'+resource;
+    const allocate = gl[create], release = gl[remove];
+    restore.push(() => { gl[create] = allocate; gl[remove] = release; });
+    gl[create] = function(...args) { allocations++; return allocate.apply(this,args); };
+    gl[remove] = function(...args) { releases++; return release.apply(this,args); };
+  }
+  for (const key of ['bufferData','texImage2D','texSubImage2D','texImage3D','texSubImage3D','shaderSource']) {
     const original = gl[key];
+    restore.push(() => { gl[key] = original; });
     gl[key] = function() {
       if (key === 'shaderSource') shaders++;
+      else if (key === 'bufferData') buffers++;
       else uploads++;
       return original.apply(this, arguments);
     };
@@ -29,10 +77,13 @@ export function installStalls() {
       draws: graph.stats.drawCalls, triangles: graph.stats.triangles,
       visible: world.visibility.visible, occluded: world.visibility.occluded,
       cascades: graph.shadows.refreshMask, uploads, shaders, sections,
+      allocations, releases, buffers, packets, networkMs,
+      queryAge: graph.timers?.pending.length ? id - graph.timers.pendingFrame : 0,
+      schedulingMs: loop.frameStart - loop._lastFrame,
       heapDelta: heap ? currentHeap - heap : 0, poseAgeMs: g.online?.poseAge() * 1000 || 0
     };
     last = end;
-    uploads = shaders = 0;
+    uploads = shaders = allocations = releases = buffers = packets = networkMs = 0;
     heap = currentHeap;
     if (graph.timers && id % 5 === 0) {
       pending.set(id, row);
@@ -66,13 +117,18 @@ export async function monitorPaging(onCritical) {
   const { promisify } = await import('node:util');
   const run = promisify(execFile);
   const samples = [];
+  // Record the starting policy without changing the user's energy settings.
+  const power = await run('/usr/bin/pmset', ['-g']).then(({ stdout }) => {
+    const mode = stdout.match(/lowpowermode\s+(\d+)/);
+    return mode ? { lowPower: mode[1] === '1' } : undefined;
+  }, () => undefined);
   let pending, error;
   async function read() {
     const { stdout } = await run('/usr/bin/vm_stat');
     const level = await run('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_vm_pressure_level'])
       .then(result => Number(result.stdout), () => null);
     const values = Object.fromEntries([...stdout.matchAll(/^([^:\n]+):\s+(\d+)/gm)].map(m => [m[1], +m[2]]));
-    samples.push({ at: Date.now(), level, pageBytes: +stdout.match(/page size of (\d+)/)[1],
+    samples.push({ at: Date.now(), level, power: samples.length ? undefined : power, pageBytes: +stdout.match(/page size of (\d+)/)[1],
       free: values['Pages free'], compressed: values['Pages occupied by compressor'],
       swapIn: values.Swapins, swapOut: values.Swapouts, pageIn: values.Pageins });
     if (level === 4 && onCritical) {

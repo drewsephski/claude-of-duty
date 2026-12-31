@@ -9,7 +9,6 @@ in vec3 normal;
 in vec2 uv;
 in mat4 instanceMatrix;
 in vec3 iTint;
-in float iVisible;
 
 uniform mat4 viewMatrix;
 uniform mat4 projectionMatrix;
@@ -30,7 +29,6 @@ void main(){
   vUv = uv;
   vTint = iTint;
   vec4 clip = projectionMatrix * viewMatrix * wp;
-  if(iVisible < 0.5) clip = vec4(2.0, 2.0, 2.0, 1.0);
   vCurClip = clip;
   vPrevClip = uPrevViewProjection * wp;
   clip.xy += uJitter.xy * clip.w;
@@ -68,8 +66,10 @@ void main(){
 
   float dist = distance(uCameraPos, vWorldPos);
   float fogAmount = 1.0 - exp(-dist * uFogDensity);
-  outDirect = vec4(mix(s.direct, vec3(0.0), fogAmount), 0.0);
-  outAmbient = vec4(mix(s.ambient, uFogColor, fogAmount), 1.0);
+  vec3 direct = s.direct * (1. - fogAmount);
+  vec3 ambient = mix(s.ambient, uFogColor, fogAmount);
+  outDirect = vec4(uForward ? direct + ambient : direct, 0.);
+  outAmbient = vec4(ambient, 1.);
   outNormal = vec4(octEncode(N), uRoughness, 0.25);
 
   vec2 curNdc = vCurClip.xy / max(vCurClip.w, 1e-6);
@@ -87,15 +87,14 @@ export class InstancedBatch {
     this.capacity = capacity;
     this.mesh = new THREE.InstancedMesh(geometry, null, capacity);
     this.mesh.frustumCulled = false;
-    this.mesh.count = capacity;
+    this.mesh.count = 0;
+    this.mesh.visible = false;
+    this.mesh.userData.noShadow = true;
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 
     this.tints = new Float32Array(capacity * 3).fill(1);
-    this.visible = new Float32Array(capacity);
     geometry.setAttribute('iTint', new THREE.InstancedBufferAttribute(this.tints, 3).setUsage(THREE.DynamicDrawUsage));
-    geometry.setAttribute('iVisible', new THREE.InstancedBufferAttribute(this.visible, 1).setUsage(THREE.DynamicDrawUsage));
     this.aTint = geometry.getAttribute('iTint');
-    this.aVisible = geometry.getAttribute('iVisible');
 
     this.material = new THREE.RawShaderMaterial({
       glslVersion: THREE.GLSL3,
@@ -109,52 +108,62 @@ export class InstancedBatch {
     });
     this.mesh.material = this.material;
 
-    this.slots = [];
-    for (let i = 0; i < capacity; i++) this.slots.push(i);
     this._m = new THREE.Matrix4();
     this._s = new THREE.Vector3(1, 1, 1);
+    this._owners = new Array(capacity);
   }
 
-  acquire(tint) {
-    const i = this.slots.pop();
-    if (i === undefined) return -1;
-    this.visible[i] = 1;
-    if (tint) {
-      this.tints[i * 3] = tint[0];
-      this.tints[i * 3 + 1] = tint[1];
-      this.tints[i * 3 + 2] = tint[2];
+  // List position is the draw slot. A body can expire in the physics step
+  // (which clears its metadata) without stranding an instance forever.
+  sync(list) {
+    // Three selects and binds the shader before rejecting a zero-instance
+    // draw. Keep empty batches out of both colour and shadow traversal.
+    if (!list.length && !this.mesh.count) return;
+    let count = 0, moved = false, tinted = false;
+    for (const data of list) {
+      const body = data.body;
+      // A pool slot can be reused for a different prop in this same tick.
+      if (!body.active || body.userData !== data) continue;
+      const changed = this._owners[count] !== data;
+      if (changed) {
+        this._owners[count] = data;
+        this.tints.set(data.tint, count * 3);
+        tinted = true;
+      }
+      if (changed || !body.sleeping || !data.settled) {
+        this._m.compose(body.position, body.quaternion, data.scale || this._s);
+        this.mesh.setMatrixAt(count, this._m);
+        data.settled = body.sleeping;
+        moved = true;
+      }
+      list[count++] = data;
     }
-    this.aTint.needsUpdate = true;
-    return i;
-  }
-
-  release(i) {
-    if (i < 0) return;
-    this.visible[i] = 0;
-    this.slots.push(i);
-    this.aVisible.needsUpdate = true;
-  }
-
-  setTransform(i, position, quaternion, scale = null) {
-    this._m.compose(position, quaternion, scale || this._s);
-    this.mesh.setMatrixAt(i, this._m);
-  }
-
-  flush() {
-    this.mesh.instanceMatrix.needsUpdate = true;
-    this.aVisible.needsUpdate = true;
+    list.length = count;
+    this._owners.fill(null, count, this.mesh.count);
+    this.mesh.count = count;
+    this.mesh.visible = count > 0;
+    if (moved) upload(this.mesh.instanceMatrix, count);
+    if (tinted) upload(this.aTint, count);
   }
 
   clear() {
-    this.slots.length = 0;
-    for (let i = 0; i < this.capacity; i++) { this.slots.push(i); this.visible[i] = 0; }
-    this.aVisible.needsUpdate = true;
+    this.mesh.count = 0;
+    this.mesh.visible = false;
+    this._owners.fill(null);
   }
 
   dispose() {
+    this.mesh.removeFromParent();
+    this.mesh.dispose();
     this.mesh.geometry.dispose();
     this.material.dispose();
   }
+}
+
+function upload(attribute, count) {
+  attribute.clearUpdateRanges();
+  attribute.addUpdateRange(0, count * attribute.itemSize);
+  attribute.needsUpdate = true;
 }
 
 /** A 5.56 case: tapered body, extractor groove, hollow mouth. */

@@ -2,6 +2,8 @@ import { MathUtils, Vector3 } from 'three';
 
 // Times are in the sender's simulation clock. The cursor follows that clock
 // at a slightly variable rate, never moving backwards when a packet is late.
+const RECOVERY_SPEED = 17.25; // metres per second, including backlog playback
+
 export class MotionBuffer {
   constructor() {
     this.frames = [];
@@ -16,6 +18,7 @@ export class MotionBuffer {
     this.recoveryEnd = this.sourceStamp = -1;
     this.correction = 0;
     this.clockOffset = Infinity;
+    this.velocity.set(0, 0, 0);
     this.sampled = false;
     this.jitter = 0;
     this.delay = .038;
@@ -50,16 +53,19 @@ export class MotionBuffer {
       this.cursor = stamp;
       this.sourceStamp = this.recoveryEnd = -1;
       this.correction = 0;
-    } else if (gap > .25 || path || (this.recoveryEnd < 0 && stamp - this.cursor > .34)) {
+    } else if (gap > .1 || path || (this.recoveryEnd < 0 && stamp - this.cursor > .34)) {
       this.recover(frame, path);
     } else {
       const variation = Math.abs(arrival - this.arrival - gap);
       // Adapt to sender cadence separately from arrival jitter. A dropped
       // update can have zero timing variation and still drain the buffer.
       this.interval += .1 * (Math.min(gap, .034) - this.interval);
-      this.lossReserve = Math.max(this.lossReserve * .94, Math.min(.034, gap - .034));
+      this.lossReserve = Math.max(this.lossReserve * .90, Math.min(.05, gap - .034));
       this.jitter += .12 * (Math.min(variation, .08) - this.jitter);
-      this.delay = MathUtils.clamp(1.25 * this.interval + 2 * this.jitter + this.lossReserve, .021, .1);
+      // Reordering often produces both a jitter spike and a skipped stamp.
+      // Reserve for the larger interruption, without charging for it twice.
+      const reserve = Math.max(1.4 * this.jitter, this.lossReserve);
+      this.delay = MathUtils.clamp(1.1 * this.interval + reserve, .018, .1);
     }
     this.clockOffset = Math.min(this.clockOffset, arrival - stamp);
     this.latest = stamp;
@@ -93,10 +99,9 @@ export class MotionBuffer {
       if (i < route.length) route[i].stamp = length;
     }
     this.correction = length;
-    // Preserve short corrections but do not force a long detour into
-    // 450 ms. The 1.32 playback ceiling keeps a tick under 16 cm.
-    const travel = Math.max(Math.min(.45, length / 13), length / 14.4);
-    const duration = Math.min(frame.stamp - this.cursor, Math.max(.12, travel));
+    // Retiming accounts for all acceleration on the unobserved route.
+    // Do not multiply this speed by the backlog playback rate as well.
+    const duration = Math.min(frame.stamp - this.cursor, Math.max(.12, length / RECOVERY_SPEED));
     this.cursor = frame.stamp - duration;
     this.recoveryEnd = frame.stamp;
     this.delay = Math.max(this.delay, .06);
@@ -119,25 +124,38 @@ export class MotionBuffer {
     // Reserve a couple of packets for jitter. Hold the last known point if
     // the link stalls, so extrapolation cannot carry a player through cover.
     const error = this.latest - this.cursor - this.delay;
-    // Drain large backlogs faster so shots can use the host's rewind
-    // window again. Keep the small drift correction unchanged on clean links.
-    // Only accelerate the ordinary packets *after* a fast recovery route.
-    // Never speed up an already accelerated corner traversal again.
-    const catchingUp = this.cursor >= this.recoveryEnd && this.recoveryEnd >= 0;
-    const catchUp = MathUtils.clamp((error - .10) * 3, 0, catchingUp ? .75 : .17);
-    const rate = 1 + MathUtils.clamp(error * 5, -.12, .15 + catchUp);
-    this.cursor = Math.min(this.latest, this.cursor + dt * rate);
+    let rate = 1 + MathUtils.clamp(error * 5, -.12, .15);
+    if (this.recoveryEnd >= 0) {
+      // Once real samples resume, spend the remaining speed budget draining
+      // the backlog, easing back to sender speed over the last few packets.
+      rate = this.cursor < this.recoveryEnd ? 1 : 1 + MathUtils.clamp(error * 16, 0, 1.12);
+    }
+    let next = Math.min(this.latest, this.cursor + dt * rate);
+    if (this.recoveryEnd >= 0 && frames.length > 1) {
+      // Bound *distance* across packet boundaries, including uneven segments.
+      let budget = dt * RECOVERY_SPEED;
+      for (let i = 1; i < frames.length; i++) {
+        const from = frames[i-1], to = frames[i];
+        const speed = segmentLength(from.p, to.p) / (to.stamp - from.stamp);
+        const start = Math.max(this.cursor, from.stamp);
+        const cost = (Math.min(next, to.stamp) - start) * speed;
+        if (cost > budget) { next = start + budget / speed; break; }
+        if (next <= to.stamp) break;
+        budget -= cost;
+      }
+    }
+    this.cursor = next;
     while (frames.length > 1 && frames[1].stamp <= this.cursor) frames.shift();
     const a = frames[0], b = frames[1] ?? a;
     const t = a === b ? 0 : MathUtils.clamp((this.cursor - a.stamp) / (b.stamp - a.stamp), 0, 1);
     // A retimed route is for display only. Its cursor is not evidence
     // that the sender ever occupied this position at that timestamp.
     this.sourceStamp = this.cursor < this.recoveryEnd ? -1 : this.cursor;
-    if (this.cursor >= this.recoveryEnd && error < .08) this.recoveryEnd = -1;
+    if (this.cursor >= this.recoveryEnd && error < .02) this.recoveryEnd = -1;
     this.position.fromArray(a.p).lerp(end.fromArray(b.p), t);
     // Match velocity at packet boundaries when possible. Monotone tangents
     // prevent a wall stop or sudden reversal from overshooting either sample.
-    if (a !== b && a.v && b.v && b.stamp - a.stamp <= .1) {
+    if (this.recoveryEnd < 0 && a !== b && a.v && b.v && b.stamp - a.stamp <= .1) {
       for (let i = 0; i < 3; i++) {
         const distance = b.p[i] - a.p[i];
         if (Math.abs(distance) < 1e-5) continue;
@@ -156,7 +174,7 @@ export class MotionBuffer {
     // playback rate. A held packet must settle instead of running in place.
     this.hasVelocity = !!(a.v && b.v);
     if (this.hasVelocity) {
-      if (a === b) this.velocity.set(0,0,0);
+      if (a === b) this.velocity.multiplyScalar(Math.exp(-dt * 28));
       else this.velocity.fromArray(a.v).lerp(end.fromArray(b.v), t);
     }
     this.crouch = a.crouch;

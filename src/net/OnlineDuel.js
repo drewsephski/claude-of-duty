@@ -46,7 +46,8 @@ export class OnlineDuel {
     this.nextSendTime = 0;
     this.nextRequest = this.nextResponse = 0;
     this.metrics = { sent: 0, serviced: 0, received: 0, held: 0, samples: 0,
-      maxCorrection: 0, maxAge: 0, rejected: Object.create(null), confirmed: 0, confirmMs: 0 };
+      maxCorrection: 0, maxAge: 0, rejected: Object.create(null), localRejected: Object.create(null),
+      incomingRejected: Object.create(null), confirmed: 0, confirmMs: 0 };
     this.firedAt = new Float64Array(64);
     this.countdown = 2;
     this.localLife = this.remoteLife = 0;
@@ -232,9 +233,11 @@ export class OnlineDuel {
     return Math.max(0, now - delivery);
   }
 
-  reject(reason) {
+  reject(reason, local = false) {
     const counts = this.metrics?.rejected;
     if (counts) counts[reason] = (counts[reason] || 0) + 1;
+    const side = local ? this.metrics?.localRejected : this.metrics?.incomingRejected;
+    if (side) side[reason] = (side[reason] || 0) + 1;
     return null;
   }
 
@@ -281,8 +284,8 @@ export class OnlineDuel {
       stamp: this.game.match.elapsed, seen: valid ? this.seen : -1, seenLife: this.remoteLife,
       gun: this.game.weapon.spec.id, pellet
     });
-    if (!this.rival.alive) return null;
-    if (!valid) return this.reject(this.seen < 0 ? 'unconfirmed-pose' : 'stale-target');
+    if (!this.rival.alive) return this.reject('target-dead', true);
+    if (!valid) return this.reject(this.seen < 0 ? 'unconfirmed-pose' : 'stale-target', true);
     return this.presented;
   }
 
@@ -323,7 +326,7 @@ export class OnlineDuel {
     } else {
       if (this.gun !== gun || this.shotNumber !== data.shot || this.shotStamp !== data.stamp ||
           this.nextPellet !== data.pellet || data.seen !== this.shotSeen ||
-          data.seenLife !== this.shotSeenLife || !origin.equals(this.shotOrigin)) return;
+          data.seenLife !== this.shotSeenLife || !origin.equals(this.shotOrigin)) return this.reject('pellet');
       this.nextPellet++;
     }
     // An attack always drops spawn protection, including one fired before
@@ -331,6 +334,7 @@ export class OnlineDuel {
     // A frozen image outside the retained history cannot support a hit.
     // Keep the reliable shot effects, but never trace against another pose.
     if (this.host) {
+      if (game.player?.alive === false) return this.reject('target-dead');
       if (data.seenLife !== this.localLife) return this.reject('life');
       if (data.seen < 0 || game.match.elapsed - data.seen > rewindLimit(this.room.ping) + 1e-6) {
         return this.reject('stale-target');
@@ -375,7 +379,11 @@ export class OnlineDuel {
       }
       return;
     }
-    if (data.life !== this.remoteLife || !rival.alive || this.room.remoteReady !== this.room.round) return;
+    if (data.life !== this.remoteLife || !rival.alive || this.room.remoteReady !== this.room.round) {
+      if (data.type === 'shot') this.reject(data.life !== this.remoteLife ? 'shooter-life'
+        : !rival.alive ? 'shooter-dead' : 'not-ready');
+      return;
+    }
     if (data.type === 'pose' && (data.v === undefined || vector(data.v, 32)) &&
         inArena(data.p) && Number.isFinite(data.yaw) &&
         Number.isFinite(data.pitch) && Math.abs(data.pitch) < 1.6 && Math.abs(data.yaw) < 1e6 &&

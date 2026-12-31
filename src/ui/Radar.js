@@ -70,7 +70,7 @@ export class Radar {
   }
 
   update(player, enemies, towers, time, online) {
-    if (this.el.hidden || time < this.nextDraw) return;
+    if (time < this.nextDraw || (this.el.hidden && !online && !this.network)) return;
     this.nextDraw = time + 1 / 30;
     const active = time < this.reconUntil;
     if (active && time >= this.nextSweep) {
@@ -85,13 +85,18 @@ export class Radar {
       const syncing = online.rival.alive && !online.remotePaused && online.countdown <= 0 &&
         (online.poseAge() > .21 || motion.sourceStamp < 0);
       this.network = syncing && !room.reconnecting ? 'Syncing movement…' : room.reconnecting ? 'Reconnecting…' : (room.ping ?? '–') + ' ms  ·  ±' + jitter + '  ·  ' + loss;
+      this.performanceLabel = syncing || room.reconnecting ? this.network
+        : `Ping ${room.ping ?? '–'} ms   Jitter ${jitter} ms   Loss ${loss}`;
       this.status.title = 'Round trip · Jitter (ms) · Estimated movement loss' + (room.route ? ' · ' + room.route : '');
-      this.status.classList.toggle('unstable', syncing || room.reconnecting || room.ping > 150 || jitter > 30 || room.loss > .08);
+      this.unstable = syncing || room.reconnecting || room.ping > 150 || jitter > 30 || room.loss > .08;
+      this.status.classList.toggle('unstable', this.unstable);
     } else if (!online && this.network) {
       this.network = null;
+      this.unstable = false;
       this.status.classList.remove('unstable');
       this.status.removeAttribute('title');
     }
+    if (this.el.hidden) return;
     const area = online ? this.network : towers ? 'OVERWATCH' : this.duel ? '1V1 DUEL' : 'SUQ AL-RIMAL';
     const label = active ? 'RECON  ' + Math.ceil(this.reconUntil - time) + 's' : area;
     if (this.status.textContent !== label) {
