@@ -355,16 +355,18 @@ export class ViewModel {
 
     // ---------------------------------------------------------- pose blend
     this.adsBlend = player.adsBlend;
-    // Speed-derived, like the gait: the sprint flag drops for single frames
-    // over rough ground and the weapon would jerk back up each time. Aiming
-    // still wins outright, since the sprint pose is applied after the ADS one.
-    const sprintPose = player.sprintNorm * (1 - player.adsBlend);
-    this.sprintBlend = damp(this.sprintBlend, sprintPose, 12, dt);
+    // Momentum outlasts the 75 ms sprint-to-fire gate. Keep the gait
+    // speed-driven, but let trigger / sight intent lift the receiver.
+    const ready = player.wantsFire || player.wantsAds || player.timeSinceFire < .16;
+    const raising = ready && this.sprintBlend > .001 && !this.action &&
+      !grenade?.raiseBlend && this.lowerBlend < .05 && wallProximity < .05;
+    const sprintPose = ready ? 0 : player.sprintNorm * (1 - player.adsBlend);
+    this.sprintBlend = damp(this.sprintBlend, sprintPose, raising ? 65 : 12, dt);
     this.lowerBlend = damp(this.lowerBlend, wallProximity, 16, dt);
 
-    const base = player.crouched ? POSE.crouch : POSE.hip;
-    _p.set(base.p[0], base.p[1], base.p[2]);
-    _r.set(base.r[0], base.r[1], base.r[2]);
+    const stance = THREE.MathUtils.clamp(player.stanceBlend, 0, 1);
+    _p.fromArray(POSE.hip.p).lerp(_p2.fromArray(POSE.crouch.p), stance);
+    _r.fromArray(POSE.hip.r).lerp(_r2.fromArray(POSE.crouch.r), stance);
 
     _p2.set(POSE.ads.p[0], POSE.ads.p[1], POSE.ads.p[2]);
     _r2.set(POSE.ads.r[0], POSE.ads.r[1], POSE.ads.r[2]);
@@ -404,8 +406,13 @@ export class ViewModel {
 
     this.posSpring.target.copy(_p);
     this.rotSpring.target.copy(_r);
-    this.posSpring.update(dt);
-    this.rotSpring.update(dt);
+    // Resolve the short lift at up to 120 Hz even on a slower display.
+    // Normal aiming, recoil and scripted actions retain their own response.
+    const steps = raising ? Math.min(8, Math.max(1, Math.ceil(dt * 120))) : 1;
+    for (let i = 0; i < steps; i++) {
+      this.posSpring.update(dt / steps, raising ? 110 : undefined);
+      this.rotSpring.update(dt / steps, raising ? 110 : undefined);
+    }
 
     // ------------------------------------------------------------- inertia
     // The gun lags the aim. Fast flicks throw it wide, then it settles.

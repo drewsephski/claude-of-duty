@@ -1,3 +1,4 @@
+import { propSlices } from '../world/SurfaceLayout.js';
 import { GLSL_NOISE } from '../render/shaders/noise.glsl.js';
 import * as THREE from 'three';
 import { FullscreenPass } from '../render/FullscreenPass.js';
@@ -78,6 +79,14 @@ void main() {
       sampleColor.a = smoothstep(.54, .65, field);
     }
   }
+  // Broad warp and tighter weft on matte textiles. Bake into normal and
+  // roughness mips together so distant uniforms settle to the base finish.
+  if (uOutput == 1 && (uGlove || uSuit)) {
+    float fabric = smoothstep(.46, .82, orm.g) * (1. - orm.b);
+    vec2 thread = sin(vUv * vec2(112., 148.) * 6.2831853);
+    c.xy += fabric * vec2(.022, .032) * thread;
+    orm.g += .035 * fabric * thread.x * thread.y;
+  }
   // Bake handling marks into the source UVs before mip filtering. Dry
   // deposits collect in recesses, exposed metal gets a rubbed satin finish.
   if (uWeapon) {
@@ -88,7 +97,14 @@ void main() {
     if (uOutput != 1) {
       c = mix(c * (1. + .15 * (streak - .5) - .1 * oil), vec3(.13,.092,.061), residue);
     } else {
-      orm.g = clamp(orm.g + residue - .16 * polished + .10 * (streak - .5), .15, 1.);
+      // Unresolved relief scatters the highlight on milled surfaces.
+      // Measure it in the source normal map once, away from atlas borders.
+      vec2 stepUV = vec2(2., 2./3.) * halfTexel;
+      vec2 dx = texture(uSource, uv + vec2(stepUV.x, 0.)).xy - c.xy;
+      vec2 dy = texture(uSource, uv + vec2(0., min(stepUV.y, (2. - halfTexel)/3. - uv.y))).xy - c.xy;
+      float variance = min(.08, dot(dx, dx) + dot(dy, dy));
+      float finish = orm.g + residue - .16 * polished + .10 * (streak - .5);
+      orm.g = clamp(sqrt(max(0., finish) * max(0., finish) + variance), .15, 1.);
     }
   }
   if (uPickup && vUv.x > .41 && vUv.y > .805) {
@@ -168,7 +184,7 @@ export function loadSurfaces(layer) {
   const ready = Promise.all([...images.values()].map(img => img.decode()));
   return {
     maps, ready,
-    draw(renderer, targets, index, detailRT) {
+    draw(renderer, targets, index, detailRT, smallRT) {
       const { image, tint } = maps.get(index);
       const texture = new THREE.Texture(image);
       texture.flipY = false;
@@ -183,13 +199,15 @@ export function loadSurfaces(layer) {
       pass.uniforms.uSource.value = texture;
       pass.uniforms.uTint.value.fromArray(tint);
       pass.uniforms.uFoliage.value = index === layer.OLIVE || index === layer.BUSH || index === layer.GRASS;
+      const slice = smallRT && index > layer.SHOTGUN ? propSlices[index - layer.SHOTGUN - 1] : index;
       for (let channel = 0; channel < 2; channel++) {
         pass.uniforms.uOutput.value = channel;
         if (detailRT && index >= layer.PISTOL && index <= layer.SHOTGUN) {
           pass.render(renderer, detailRT, 2 * (index - layer.PISTOL) + channel);
+        } else if (slice < 0) {
+          pass.render(renderer, smallRT, -1 - slice + channel);
         } else {
-          const skipped = detailRT && index > layer.SHOTGUN ? layer.SHOTGUN - layer.PISTOL + 1 : 0;
-          pass.render(renderer, targets[channel], index - skipped);
+          pass.render(renderer, targets[channel], slice);
         }
       }
       if (index === layer.GEAR_CLOTH || index === layer.SUIT) {

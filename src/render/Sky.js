@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { FullscreenPass } from './FullscreenPass.js';
-import { ATMOSPHERE_FRAG, CLOUD_FRAG, SKY_FRAG, SKY_CAPTURE_FRAG } from './shaders/sky.glsl.js';
+import { RIDGES_FRAG, ATMOSPHERE_FRAG, CLOUD_FRAG, SKY_FRAG, SKY_CAPTURE_FRAG } from './shaders/sky.glsl.js';
 
 const CAPTURE_W = 64;
 const CAPTURE_H = 32;
@@ -83,7 +83,11 @@ export class Sky {
     this.atmosphereTarget = new THREE.WebGLRenderTarget(512, 128, {
       type: THREE.HalfFloatType, wrapS: THREE.RepeatWrapping, depthBuffer: false
     });
+    this.ridges = new THREE.WebGLRenderTarget(Math.min(4096, renderer.capabilities.maxTextureSize), 1, {
+      format: THREE.RGFormat, type: THREE.HalfFloatType, wrapS: THREE.RepeatWrapping, depthBuffer: false
+    });
     this.skyPass = new FullscreenPass(SKY_FRAG, {
+      uRidges: { value: this.ridges.texture },
       uAtmosphere: { value: this.atmosphereTarget.texture },
       ...shared,
       uPanorama: { value: !!quality.forward },
@@ -254,6 +258,12 @@ export class Sky {
     const renderer = this.renderer;
     this.capturePass.uniforms.uCloudCoverage.value = this.cloudCoverage;
     const prev = renderer.getRenderTarget();
+    if (!this.ridgesReady) {
+      const pass = new FullscreenPass(RIDGES_FRAG);
+      pass.render(renderer, this.ridges);
+      pass.dispose();
+      this.ridgesReady = true;
+    }
     this.atmospherePass.render(renderer, this.atmosphereTarget);
     this.capturePass.render(renderer, this.captureTarget);
     renderer.readRenderTargetPixels(this.captureTarget, 0, 0, CAPTURE_W, CAPTURE_H, this._capturePixels);
@@ -305,6 +315,7 @@ export class Sky {
     this.skyPass.dispose();
     this.atmospherePass.dispose();
     this.atmosphereTarget.dispose();
+    this.ridges.dispose();
     this.capturePass.dispose();
     this.cloudTarget?.dispose();
     this.captureTarget.dispose();

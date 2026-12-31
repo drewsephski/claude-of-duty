@@ -1,6 +1,6 @@
 # Native Retina profiling
 
-See the [recorded route comparisons and duel timing fixes](PULSE.md), [foreground and duel measurements](FIELD.md), [10-minute M4 run and 1v1 tests](SUSTAIN.md), [memory and stall investigation](STEADY.md), [previous native results](PACING.md) and [earlier gameplay measurements](SMOOTHNESS.md).
+See the [latest match entry, memory and 1v1 measurements](DAWN.md), [recorded route comparisons and duel timing fixes](PULSE.md), [foreground and duel measurements](FIELD.md), [10-minute M4 run and 1v1 tests](SUSTAIN.md), [memory and stall investigation](STEADY.md), [previous native results](PACING.md) and [earlier gameplay measurements](SMOOTHNESS.md).
 
 ## Reproduce
 

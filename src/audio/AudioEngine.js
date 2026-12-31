@@ -36,6 +36,15 @@ export class AudioEngine {
     this._rrIndex = 0;
   }
 
+  // Offline rendering needs no output device or user activation. Share
+  // one preparation across menu, auto-start and repeated match starts.
+  prepare() {
+    return this._preparation ??= this._renderBuffers().catch(error => {
+      this._preparation = null;
+      throw error;
+    });
+  }
+
   /** Must be called from a user gesture. */
   async init() {
     if (this.ctx) return this;
@@ -64,8 +73,9 @@ export class AudioEngine {
     // Two convolution sends: a short street slap and a longer alley tail.
     this.reverbNear = this.ctx.createConvolver();
     this.reverbFar = this.ctx.createConvolver();
-    this.reverbNear.buffer = this._impulseResponse(0.55, 2.6, 3600);
-    this.reverbFar.buffer = this._impulseResponse(1.9, 1.7, 1800);
+    const impulses = await this.prepare();
+    this.reverbNear.buffer = impulses.near;
+    this.reverbFar.buffer = impulses.far;
     this.sendNear = this.ctx.createGain();
     this.sendFar = this.ctx.createGain();
     this.sendNear.gain.value = 0.30;
@@ -82,7 +92,6 @@ export class AudioEngine {
     this.limiter.connect(this.master);
     this.master.connect(this.ctx.destination);
 
-    await this._renderBuffers();
     this.ready = true;
     return this;
   }
@@ -135,16 +144,12 @@ export class AudioEngine {
 
   // ------------------------------------------------------------- synthesis
 
-  _buffer(seconds, channels = 1) {
-    return this.ctx.createBuffer(channels, Math.max(1, Math.ceil(seconds * SR)), SR);
-  }
-
   /**
    * Exponentially decaying noise, band-shaped by a simple one-pole pair.
    * Cheap, and the ear reads it as a room.
    */
   _impulseResponse(seconds, decay, brightness) {
-    const buf = this._buffer(seconds, 2);
+    const buf = new AudioBuffer({ numberOfChannels: 2, length: Math.ceil(seconds * SR), sampleRate: SR });
     for (let ch = 0; ch < 2; ch++) {
       const d = buf.getChannelData(ch);
       let lp = 0;
@@ -205,14 +210,22 @@ export class AudioEngine {
       }
     }
 
-    const results = await Promise.all(jobs.map(async ([name, seconds, build]) => {
-      const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-      const ctx = new OfflineCtx(1, Math.ceil(seconds * SR), SR);
-      build(ctx);
-      const buf = await ctx.startRendering();
-      return /** @type {const} */ ([name, buf]);
-    }));
-    for (const [name, buf] of results) this.buffers[name] = buf;
+    const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    // Bound live synthesis graphs and noise buffers instead of creating
+    // all voices and context threads together on the deploy click.
+    const renderNext = async () => {
+      while (jobs.length) {
+        const [name, seconds, build] = jobs.shift();
+        const ctx = new OfflineCtx(1, Math.ceil(seconds * SR), SR);
+        build(ctx);
+        this.buffers[name] = await ctx.startRendering();
+      }
+    };
+    await Promise.all([renderNext(), renderNext(), renderNext(), renderNext()]);
+    return {
+      near: this._impulseResponse(.55, 2.6, 3600),
+      far: this._impulseResponse(1.9, 1.7, 1800)
+    };
   }
 
   // ----- individual synth graphs (all run inside an OfflineAudioContext) ----

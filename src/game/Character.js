@@ -50,7 +50,7 @@ const _inverse = new THREE.Matrix4();
 const _local = new THREE.Vector3();
 const _geometryCache = new Map();
 
-function soldierGeometry(team, variant, weaponId = null) {
+export function soldierGeometry(team, variant, weaponId = null) {
   const key = `${team}:${variant}:${weaponId}`;
   let geo = _geometryCache.get(key);
   if (!geo) {

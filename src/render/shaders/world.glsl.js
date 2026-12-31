@@ -1,3 +1,4 @@
+import { LAYER, propSlices } from '../../world/SurfaceLayout.js';
 import { GLSL_NOISE, GLSL_PACK } from './noise.glsl.js';
 
 /** Shared lighting code used by the world, character, prop and viewmodel shaders. */
@@ -293,7 +294,9 @@ vec4 aerialPerspective(float dist, vec3 viewDir){
 const GLSL_COMMON_LAYER = /* glsl */`
 float commonLayer(float layer) {
 #ifdef COMPACT_SURFACES
-  return layer > 27. ? layer - 5. : layer;
+  const float slices[${propSlices.length}] = float[](${propSlices.map(i => i + '.').join(',')});
+  if (layer >= ${LAYER.SHOTGUN + 1}.) return slices[int(layer + .5) - ${LAYER.SHOTGUN + 1}];
+  return layer;
 #else
   return layer;
 #endif
@@ -396,6 +399,9 @@ void main(){
 
 export const GLSL_SURFACE_MAPS = /* glsl */`
 ${GLSL_COMMON_LAYER}
+#ifdef COMPACT_SURFACES
+uniform sampler2DArray uSmallSurfaces;
+#endif
 #ifdef CLOSE_DETAIL
 uniform sampler2DArray uCloseDetail;
 #endif
@@ -414,8 +420,16 @@ void readSurface(float layer, out vec4 color, out vec4 surface) {
     return;
   }
 #endif
-  color = texture(uAlbedoArray, vec3(vUv, commonLayer(layer)));
-  surface = texture(uSurfaceArray, vec3(vUv, commonLayer(layer)));
+  float slice = commonLayer(layer);
+#ifdef COMPACT_SURFACES
+  if (slice < 0.) {
+    color = texture(uSmallSurfaces, vec3(vUv, -1. - slice));
+    surface = texture(uSmallSurfaces, vec3(vUv, -slice));
+    return;
+  }
+#endif
+  color = texture(uAlbedoArray, vec3(vUv, slice));
+  surface = texture(uSurfaceArray, vec3(vUv, slice));
 }
 
 vec3 perturbNormal(vec3 N, vec2 texcoord, vec3 mapN){
@@ -619,7 +633,7 @@ void main(){
   // alpha cutout as metalness. Keep the rough, transmitting leaf BRDF.
   vec3 orm = vec3(mix(1., surface.b, .4), mix(.91, surface.a, .22), 0.);
 #else
-  if (uForward || uViewmodelLight > 0.) {
+  if (uForward || uViewmodelLight > 0. || layer >= 28.) {
     readSurface(layer, alb, surface);
   } else {
     alb = tiled(uAlbedoArray, tb, commonLayer(layer));
@@ -790,6 +804,13 @@ void main(){
   }
 #endif
   if (uViewmodelLight > 0. && layer >= 23. && layer <= 27. && layer != 25.) {
+    // Use the existing moulded grip relief at a finer scale on furniture.
+    // Keep grain in model UVs and let the texture mips filter it during ADS.
+    vec4 grain = texture(uSurfaceArray, vec3(vUv * 12., 16.));
+    float polymer = (1. - metal) * smoothstep(.24, .64, rough);
+    nrm.xy += (grain.xy - .5) * (.08 + .25 * polymer);
+    rough = clamp(rough + (grain.a - .7) * .42, .08, 1.);
+    albedo *= 1. - polymer * (.2 + .38 * (grain.a - .7));
     // Exposed steel catches a narrower highlight on stamped ridges.
     float edge = smoothstep(.03, .23, length(nrm.xy - .5)) * metal * ao;
     rough = mix(rough, .26, edge * .72);

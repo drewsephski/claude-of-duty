@@ -27,9 +27,14 @@ export class MaterialFactory {
     }
   }
 
+  _addSmallSurfaces(mat) {
+    mat.defines.COMPACT_SURFACES = 1;
+    mat.uniforms.uSmallSurfaces = { value: this.lib.smallRT.texture };
+  }
+
   _addCloseDetail(mat) {
     if (!this.lib.detailRT) return;
-    mat.defines.COMPACT_SURFACES = 1;
+    if (!mat.defines.COMPACT_SURFACES) this._addSmallSurfaces(mat);
     mat.defines.CLOSE_DETAIL = 1;
     mat.uniforms.uCloseDetail = { value: this.lib.detailRT.texture };
   }
@@ -58,7 +63,7 @@ export class MaterialFactory {
       depthTest: true,
       depthWrite: true
     });
-    if (this.lib.detailRT) mat.defines.COMPACT_SURFACES = 1;
+    if (this.lib.smallRT) this._addSmallSurfaces(mat);
     mat.uniforms.uDetailStrength.value = detailStrength;
     mat.name = name;
     this.materials.add(mat);

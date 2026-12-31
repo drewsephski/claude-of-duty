@@ -99,7 +99,7 @@ export class OnlineDuel {
     this.remoteRegen = 0;
     this.nextShot = this.nextPellet = this.shotNumber = 0;
     this.lastSent = -1;
-    this.motion.clear();
+    this.motion.clear(point);
     this.poses.length = 0;
     this.poseStart = this.game.match.elapsed;
     this.poseArrival = performance.now() / 1000;

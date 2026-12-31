@@ -173,7 +173,7 @@ test('close-detail surfaces occupy only the high-resolution array and masks stay
     }
   });
   expect(result).toEqual({
-    attachments: [[512,51,8,8,8,8], [512,51,8,8,8,8], [768,3,8,0,0,0], [768,10,8,8,8,8]],
+    attachments: [[512,38,8,8,8,8], [512,38,8,8,8,8], [768,3,8,0,0,0], [768,10,8,8,8,8], [256,26,8,8,8,8]],
     retained: false, builders: false
   });
   session.assertClean();

@@ -239,9 +239,24 @@ void main(){
 }
 `;
 
+// Only the ridge heights depend solely on azimuth. Keep the rock,
+// haze, sunlight and sub-pixel silhouette in the full-resolution shader.
+export const RIDGES_FRAG = /* glsl */`
+${GLSL_NOISE}
+in vec2 vUv;
+out vec4 outColor;
+void main() {
+  float phi = (vUv.x - .5) * 6.2831853;
+  vec2 axis = vec2(sin(phi), cos(phi));
+  vec2 ridge = vec2(fbm(axis * 4., 6, .53), fbm(axis * 6. + 19., 6, .53));
+  outColor = vec4(.023 + .21 * ridge - vec2(0., .065), 0., 1.);
+}
+`;
+
 export const SKY_FRAG = /* glsl */`
 ${GLSL_NOISE}
 uniform sampler2D uAtmosphere;
+uniform sampler2D uRidges;
 uniform vec3 uSunDirection;
 uniform float uSunIntensity;
 
@@ -291,13 +306,14 @@ void main(){
   // their maximum altitude, including the antialiased silhouette.
   if(dir.y < .235){
     vec2 axis = dir.xz / max(.001, length(dir.xz));
+    vec2 heights = textureLod(uRidges, vec2(skyUV.x, .5), 0.).rg;
     float light = uSunIntensity * .065;
     vec3 haze = mix(vec3(.76,.65,.54), vec3(.65,.76,.88), daylight) * light * uSunColor;
     for(int i=0;i<2;i++){
       float nearRange = float(i);
       if(dir.y > .235 - nearRange * .065) break;
       vec2 q = axis * (4. + nearRange * 2.) + nearRange * 19.;
-      float ridgeY = .023 + .21 * fbm(q, 6, .53) - nearRange * .065;
+      float ridgeY = heights[i];
       float mask = 1. - smoothstep(ridgeY-.001,ridgeY+.001,dir.y);
       if(mask == 0.) continue;
       float strata = fbm(q * 12. + vec2(dir.y * 34.,dir.y * 53.), 3, .53);

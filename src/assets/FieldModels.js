@@ -9,6 +9,12 @@ const bind = inverseBind.map(m => m.clone().invert());
 const bindNormal = bind.map(m => new THREE.Matrix3().getNormalMatrix(m));
 
 const decoded = new Map();
+// The district has been copied into immutable cell buffers. Later
+// operator and weapon builds populate their own entries on demand.
+export function clearModelCache() {
+  decoded.clear();
+}
+
 function readMesh(name) {
   if (decoded.has(name)) return decoded.get(name);
   const bytes = Uint8Array.from(atob(models[name]), c => c.charCodeAt(0));

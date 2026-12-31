@@ -57,8 +57,7 @@ export class Spring3 {
 
   nudge(x, y, z) { this.velocity.x += x; this.velocity.y += y; this.velocity.z += z; return this; }
 
-  update(dt) {
-    const omega = this.frequency;
+  update(dt, omega = this.frequency) {
     const zeta = this.damping;
     const f = 1 + 2 * dt * zeta * omega;
     const oo = omega * omega;

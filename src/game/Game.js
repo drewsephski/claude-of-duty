@@ -23,7 +23,8 @@ import { RigidWorld } from '../physics/RigidWorld.js';
 import { NavGrid } from '../ai/NavGrid.js';
 import { Director } from '../ai/Director.js';
 
-import { disposeSharedCharacterGeometry } from './Character.js';
+import { clearModelCache } from '../assets/FieldModels.js';
+import { Character, soldierGeometry, disposeSharedCharacterGeometry } from './Character.js';
 import { Player } from './Player.js';
 import { PlayerTarget } from './PlayerTarget.js';
 import { Match } from './Match.js';
@@ -221,6 +222,7 @@ export class Game {
     this.factory.setForward(this.graph.forward);
     this.world = new World(this.factory).build(WORLD_SEED);
 
+    clearModelCache();
     const lighting = setupWebGPU(this.graph, this.world, qp.get('renderer'));
 
     await loading.step(0.50, 'Baking navigation');
@@ -240,6 +242,9 @@ export class Game {
     this.rigid = new RigidWorld(this.world.bvh, 260);
     this.rigid.maxBodies = this.quality.maxRigidBodies;
     this.audio = new AudioEngine();
+    const sounds = this.audio.prepare().catch(error => {
+      console.warn('Offline audio preparation failed, retrying on deploy', error);
+    });
     this.input = new Input(this.canvas);
 
     this.combat = new Combat({
@@ -302,7 +307,7 @@ export class Game {
     this._applyResize();
 
     await loading.step(0.94, 'Compiling shaders');
-    await this._warmup();
+    await Promise.all([this._warmup(), sounds]);
 
     await loading.step(1.0, 'Ready');
     loading.done();
@@ -412,6 +417,10 @@ export class Game {
     try {
       this.renderer.setRenderTarget(color);
       this.renderer.render(vm.transparent, cam);
+      const feet = this.footContacts.mesh;
+      feet.visible = true;
+      this.renderer.render(feet, cam);
+      feet.visible = false;
       // Zero-instance draws bind the per-instance buffers without
       // inventing live props or adding them to the physics world.
       for (const { mesh } of props) {
@@ -420,9 +429,20 @@ export class Game {
         mesh.visible = false;
       }
     } finally {
+      this.footContacts.mesh.visible = false;
       for (const { mesh } of props) mesh.visible = false;
       this.renderer.setRenderTarget(previous);
     }
+
+    // Hold a single unregistered rig to keep shared colour and shadow
+    // programs alive when a squad is replaced. It never enters simulation.
+    this.stagedModels = new WeakSet();
+    const actor = this.warmActor = new Character({
+      team: 'B', variant: 0, id: -1, bvh: this.world.bvh, factory: this.factory,
+      prevViewProjection: this.graph.prevViewProjection, shadowSystem: this.graph.shadows
+    });
+    await this.renderer.compileAsync(actor.mesh, cam);
+    this._stageModels(actor, [actor.models, soldierGeometry('B', 1), soldierGeometry('B', 2)]);
   }
 
   // Compiling a material doesn't upload buffers outside the frustum.
@@ -452,17 +472,21 @@ export class Game {
   // Character variants share a shader but have distinct LOD buffers.
   // The opponent's weapon is known only after the online ready handshake.
   stageCharacters(characters) {
-    const models = new Set();
+    const pending = new Set();
     for (const character of characters) {
       this.renderer.compile(character.mesh, this.camera);
-      models.add(character.models);
+      if (!this.stagedModels.has(character.models)) pending.add(character.models);
     }
-    if (!models.size) return;
+    if (pending.size) this._stageModels(characters[0], pending);
+  }
+
+  _stageModels(actor, models) {
     const geometries = [...models].flatMap(({ near, far }) => [near, far]);
     for (const geometry of geometries) releaseAfterUpload(geometry);
-    this._stageGeometry(geometries, characters[0].shadowMaterial);
-    this._stageGeometry(geometries, characters[0].material,
+    this._stageGeometry(geometries, actor.shadowMaterial);
+    this._stageGeometry(geometries, actor.material,
       this.graph.forward ? this.graph.hdrTarget : this.graph.gbuffer);
+    for (const model of models) this.stagedModels.add(model);
   }
 
   _wireCallbacks() {
@@ -1313,6 +1337,7 @@ export class Game {
     this.friends?.room?.close();
     this.loop?.stop();
     this.director.dispose();
+    this.warmActor?.dispose();
     disposeSharedCharacterGeometry();
     this.footContacts.dispose();
     this.combat.dispose();

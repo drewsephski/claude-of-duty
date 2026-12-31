@@ -4,42 +4,8 @@ import { FullscreenPass, fullscreenCamera } from '../render/FullscreenPass.js';
 import { GLSL_NOISE } from '../render/shaders/noise.glsl.js';
 import { SURFACE } from '../physics/BVH.js';
 
-/**
- * Photographic and generated materials share two tileable arrays indexed by
- * vertex layer. Steel, glove and suit finishes use a separate single-channel
- * mask array. Leaf cards keep their cutout alpha in place of metalness.
- */
-
-export const LAYER = {
-  PLASTER_BEIGE: 0,
-  PLASTER_WHITE: 1,
-  CONCRETE: 2,
-  BRICK: 3,
-  STUCCO_BLUE: 4,
-  STUCCO_TERRACOTTA: 5,
-  METAL_PAINTED: 6,
-  METAL_RUST: 7,
-  WOOD: 8,
-  ASPHALT: 9,
-  SAND: 10,
-  FABRIC: 11,
-  SANDBAG: 12,
-  TILE: 13,
-  GUNMETAL: 14,
-  GRAVEL: 15,
-  POLYMER: 16,
-  GEAR_CLOTH: 17,
-  PLASTER_PEACH: 18,
-  CORRUGATED: 19,
-  BARRIER: 20, CRATE: 21, DRUM: 22, PISTOL: 23, RIFLE: 24, SUIT: 25,
-  CARBINE: 26, SHOTGUN: 27, STALL: 28, POTTERY: 29, BAGS: 30, CART: 31,
-  TANK: 32, PALLET: 33, TYRES: 34, CONDENSER: 35, PROPANE: 36, PICKUP: 37, PATROL: 38,
-  BAY_WINDOW: 39, BAY_CAGE: 40, BAY_SHOP: 41, BAY_BALCONY: 42, ADOBE: 43, LIFT: 44,
-  DOOR: 45, DISH: 46, LAMP: 47, TRUNK: 48, THORNS: 49, PACK: 50,
-  FLASK: 51, TORCH: 52, OLIVE: 53, BUSH: 54, GRASS: 55
-};
-
-export const LAYER_COUNT = 56;
+import { LAYER, LAYER_COUNT, COMMON_COUNT, SMALL_COUNT, DETAIL_COUNT } from './SurfaceLayout.js';
+export { LAYER, LAYER_COUNT };
 
 /** Physics surface class for each visual layer. */
 export const LAYER_SURFACE = [
@@ -561,8 +527,7 @@ export class MaterialLibrary {
 
     // Pistol through shotgun (including the suit) live exclusively in the
     // close-detail atlas when present. Keep logical layer IDs stable.
-    const detailLayers = this.closeDetail ? LAYER.SHOTGUN - LAYER.PISTOL + 1 : 0;
-    const commonLayers = LAYER_COUNT - detailLayers;
+    const commonLayers = this.closeDetail ? COMMON_COUNT : LAYER_COUNT;
     this._albedoRT = new THREE.WebGLArrayRenderTarget(size, size, commonLayers, opts);
     // Two filtered reads per opaque surface. Albedo A holds metalness,
     // surface RG holds normal XY, BA holds occlusion and roughness.
@@ -571,8 +536,9 @@ export class MaterialLibrary {
     this._maskRT = new THREE.WebGLArrayRenderTarget(maskSize, maskSize, 3, { ...opts, format: THREE.RedFormat });
     this._targets = [this._albedoRT, this._surfaceRT, this._maskRT];
     if (this.closeDetail) {
-      this.detailRT = new THREE.WebGLArrayRenderTarget(768, 768, detailLayers * 2, opts);
-      this._targets.push(this.detailRT);
+      this.detailRT = new THREE.WebGLArrayRenderTarget(768, 768, DETAIL_COUNT * 2, opts);
+      this.smallRT = new THREE.WebGLArrayRenderTarget(256, 256, SMALL_COUNT * 2, opts);
+      this._targets.push(this.detailRT, this.smallRT);
     }
     for (const rt of this._targets) {
       rt.texture.wrapS = THREE.RepeatWrapping;
@@ -582,7 +548,7 @@ export class MaterialLibrary {
       rt.texture.generateMipmaps = true;
       // Preserve grazing-angle detail in the colour map. The native
       // preset can filter the lower-frequency material channels more cheaply.
-      const budget = this.anisotropy === 4 && rt !== this._albedoRT ? 2 : this.anisotropy;
+      const budget = this.anisotropy === 4 && rt !== this._albedoRT && rt !== this.smallRT ? 2 : this.anisotropy;
       rt.texture.anisotropy = Math.min(budget, renderer.capabilities.getMaxAnisotropy());
     }
 
@@ -649,7 +615,7 @@ export class MaterialLibrary {
     for (let layer = 0; layer < LAYER_COUNT; layer++) {
       const pass = this._passes[layer];
       if (!pass) {
-        this._surfaces.draw(renderer, targets, layer, this.detailRT);
+        this._surfaces.draw(renderer, targets, layer, this.detailRT, this.smallRT);
       } else {
         pass.render(renderer, this._heightRT);
         pass.uniforms.uHeight.value = this._heightRT.texture;

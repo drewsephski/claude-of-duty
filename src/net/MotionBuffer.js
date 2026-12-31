@@ -13,7 +13,9 @@ export class MotionBuffer {
     this.clear();
   }
 
-  clear() {
+  clear(spawn = null) {
+    this.anchored = !!spawn;
+    if (spawn) this.position.copy(spawn);
     this.frames.length = 0;
     this.cursor = this.latest = -1;
     this.recoveryEnd = this.sourceStamp = -1;
@@ -42,7 +44,11 @@ export class MotionBuffer {
     if (this.frames.length + (path?.length ?? 0) >= 128) return false;
     const gap = stamp - this.latest;
     const held = this.frames.at(-1);
-    if (!held) {
+    if (!held && this.anchored && (path || this.position.distanceToSquared(end.fromArray(frame.p)) > .18 ** 2)) {
+      // The spawn is already visible. An initial packet delayed by loss
+      // must honour validated corners just like a mid-life correction.
+      this.recover(frame, path);
+    } else if (!held) {
       this.position.fromArray(frame.p);
       this.cursor = stamp;
     } else if (gap > .1 + TIME_EPS && !path && this.frames.length === 1 && this.cursor === this.latest &&
@@ -79,9 +85,9 @@ export class MotionBuffer {
   // received position, which can be around a corner from the displayed one.
   // Only rebuild the timeline on loss, never on the steady path.
   recover(frame, path) {
-    const held = this.frames.at(-1);
+    const held = this.frames.at(-1) ?? frame;
     // The newest packet can be several turns ahead of the rendered pose.
-    const start = this.sampled ? this : this.frames[0];
+    const start = this.sampled ? this : this.frames[0] ?? frame;
     const route = [{
       stamp: this.cursor, p: this.position.toArray(), yaw: start.yaw,
       pitch: start.pitch, lean: start.lean, reload: start.reload,
@@ -105,7 +111,8 @@ export class MotionBuffer {
     // Use a gentler 13 m/s bridge for short gaps. A fixed 120 ms
     // minimum held even a small correction out of rewind for 14 ticks.
     const bridge = MathUtils.clamp(length / 13, .05, .12);
-    const duration = Math.min(frame.stamp - this.cursor, Math.max(bridge, length / RECOVERY_SPEED));
+    const travel = Math.max(bridge, length / RECOVERY_SPEED);
+    const duration = this.frames.length ? Math.min(frame.stamp - this.cursor, travel) : travel;
     this.cursor = frame.stamp - duration;
     this.recoveryEnd = frame.stamp;
     this.delay = Math.max(this.delay, .06);
@@ -127,7 +134,12 @@ export class MotionBuffer {
     if (!frames.length) return null;
     // Reserve one delivery interval plus observed jitter. Hold the last known point if
     // the link stalls, so extrapolation cannot carry a player through cover.
-    const error = this.latest - this.cursor - this.delay;
+    // For a planted stance with only fine aim changes, retaining a whole
+    // movement interval costs rewind time with little visible benefit. Keep
+    // the measured reserve for the first moving segment and all recovery.
+    const resting = this.recoveryEnd < 0 && frames.length > 1 && unchangedAtRest(frames[0], frames[1], .02);
+    const delay = resting ? Math.max(.006, this.delay * .33) : this.delay;
+    const error = this.latest - this.cursor - delay;
     let rate = 1 + MathUtils.clamp(error * 5, -.12, .15);
     if (this.recoveryEnd >= 0) {
       // Once real samples resume, spend the remaining speed budget draining
@@ -160,17 +172,19 @@ export class MotionBuffer {
     this.sourceStamp = this.cursor < this.recoveryEnd ? -1 : this.cursor;
     if (this.cursor >= this.recoveryEnd && error < .02) this.recoveryEnd = -1;
     this.position.fromArray(a.p).lerp(end.fromArray(b.p), t);
-    // Match velocity at packet boundaries when possible. Monotone tangents
-    // prevent a wall stop or sudden reversal from overshooting either sample.
+    // Interpolate distance along the collision-checked segment. Separate
+    // Hermite tangents per axis can bow around the end of a wall.
     if (this.recoveryEnd < 0 && a !== b && a.v && b.v && b.stamp - a.stamp <= .1 + TIME_EPS) {
-      for (let i = 0; i < 3; i++) {
-        const distance = b.p[i] - a.p[i];
-        if (Math.abs(distance) < 1e-5) continue;
-        const scale = (b.stamp - a.stamp) / distance;
-        const start = MathUtils.clamp(a.v[i] * scale, 0, 2);
-        const finish = MathUtils.clamp(b.v[i] * scale, 0, 2);
-        const blend = t + t * (1 - t) * ((1 - t) * (start - 1) - t * (finish - 1));
-        this.position.setComponent(i, a.p[i] + distance * blend);
+      const dx = b.p[0] - a.p[0], dy = b.p[1] - a.p[1], dz = b.p[2] - a.p[2];
+      const lengthSq = dx * dx + dy * dy + dz * dz;
+      if (lengthSq > 1e-10) {
+        const scale = (b.stamp - a.stamp) / lengthSq;
+        const start = MathUtils.clamp((a.v[0]*dx + a.v[1]*dy + a.v[2]*dz) * scale, 0, 2);
+        const finish = MathUtils.clamp((b.v[0]*dx + b.v[1]*dy + b.v[2]*dz) * scale, 0, 2);
+        const offset = t * (1 - t) * ((1 - t) * (start - 1) - t * (finish - 1));
+        this.position.x += dx * offset;
+        this.position.y += dy * offset;
+        this.position.z += dz * offset;
       }
     }
     const turn = b.yaw - a.yaw;
@@ -196,11 +210,11 @@ export class MotionBuffer {
   }
 }
 
-function unchangedAtRest(a, b) {
+function unchangedAtRest(a, b, aimTolerance = 1e-6) {
   return a.grounded && b.grounded && !a.sliding && !b.sliding && !a.sprinting && !b.sprinting &&
     a.reload < 0 && b.reload < 0 && a.crouch === b.crouch && a.aiming === b.aiming &&
     // Lossy packets use float32 angles, reliable anchors use JSON doubles.
-    Math.abs(a.yaw - b.yaw) < 1e-6 && Math.abs(a.pitch - b.pitch) < 1e-6 &&
+    Math.abs(a.yaw - b.yaw) < aimTolerance && Math.abs(a.pitch - b.pitch) < aimTolerance &&
     Math.abs(a.lean - b.lean) < 1e-6 &&
     segmentLength(a.p, b.p) < .001 && atRest(a.v) && atRest(b.v);
 }
